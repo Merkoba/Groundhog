@@ -85,6 +85,18 @@ pub fn kill(tid: u32) void {
     t.state = .free;
     t.tray = root.NO_TRAY;
     if (r.focus == tid) r.focus = root.SHELL_TID;
+    if (t.prog < programs.table.len) {
+        if (programs.table[t.prog].on_kill) |cleanup| cleanup();
+    }
+}
+
+/// Put the shell back at its entry point on a clean stack (after it
+/// faulted and a rewind alone would only replay the fault).
+pub fn restartShell() void {
+    const irq = x86.irqSave();
+    defer x86.irqRestore(irq);
+    root.root().threads[root.SHELL_TID].tray = root.NO_TRAY;
+    prepare(root.SHELL_TID, programs.SHELL);
 }
 
 /// The tray slot of the calling thread.

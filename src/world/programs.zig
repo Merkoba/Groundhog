@@ -2,6 +2,7 @@
 //! as a kernel thread inside the world.
 const shell = @import("shell.zig");
 const bg = @import("bg.zig");
+const crash = @import("crash.zig");
 
 pub const Kind = enum { shell, background, foreground };
 
@@ -18,12 +19,14 @@ pub const SHELL = 0;
 pub const COUNT = 1;
 pub const SPIN = 2;
 pub const CHURN = 3;
+pub const BOMB = 4;
 
 pub const table = [_]Program{
     .{ .name = "shell", .kind = .shell, .run = shell.run },
     .{ .name = "count", .kind = .background, .run = bg.count },
     .{ .name = "spin", .kind = .background, .run = bg.spin },
     .{ .name = "churn", .kind = .background, .run = bg.churn, .on_kill = bg.churnCleanup },
+    .{ .name = "bomb", .kind = .background, .run = crash.bomb },
 };
 
 pub fn byName(name: []const u8) ?u8 {

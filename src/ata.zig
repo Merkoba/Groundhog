@@ -132,6 +132,12 @@ pub fn reset() void {
     _ = waitNotBusy();
 }
 
+/// Wait for the drive to finish whatever it was doing (after a flush has
+/// been abandoned mid-command).
+pub fn settle() void {
+    if (present) _ = waitNotBusy();
+}
+
 fn setup(lba: u32, count: u32, cmd: u8) bool {
     if (!waitNotBusy()) return false;
     x86.outb(IO + 6, 0xE0 | @as(u8, @truncate((lba >> 24) & 0x0F)));

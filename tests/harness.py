@@ -377,9 +377,12 @@ class VM:
         """Kernel status: the '@@status' and '@@disk' lines merged."""
         start = self.mark()
         self.send(CTL + b"s")
-        m = self.wait_for(rb"@@status\b([^\r\n]*)\r?\n@@disk\b([^\r\n]*)\r?\n", 20, start=start)
+        m = self.wait_for(rb"@@status\b([^\r\n]*)\r?\n@@panic\b([^\r\n]*)\r?\n@@disk\b([^\r\n]*)\r?\n", 20, start=start)
         d = parse_reply("status", m.group(1).decode())
-        d.update(parse_reply("status", m.group(2).decode()))
+        for k, v in parse_reply("status", m.group(2).decode()).items():
+            if k not in ("_", "raw"):
+                d["panic_" + k] = v
+        d.update(parse_reply("status", m.group(3).decode()))
         return d
 
     def wait_boot(self, timeout=60):

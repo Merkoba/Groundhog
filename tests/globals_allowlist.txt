@@ -108,3 +108,17 @@ disk.pend_pause_tsc
 disk.pend_start_tsc
 disk.last_total_ms
 disk.last_ticks         # world tick of the last completed flush's image
+
+# -- panic: what went wrong and how far recovery has escalated --
+panic.report            # registers and message of the current panic
+panic.ready
+panic.in_panic
+panic.level             # escalation level (kernel state: must not rewind)
+panic.last_resume
+panic.last_distance
+panic.hit_bottom
+panic.recovered
+panic.out_row
+panic.poll_e0
+sched.last_resumed_prog
+sched.run_ticks         # ticks the world has actually run since boot

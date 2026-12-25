@@ -115,5 +115,6 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
         },
     }
     sched.refresh();
+    kpanic.ready = true;
     sched.exit();
 }

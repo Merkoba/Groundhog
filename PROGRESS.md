@@ -16,7 +16,11 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
   periodic flush, probation, resume at boot with "away" notice, build-ID /
   layout check with no-overwrite rule, `sync`, `forget`, `-append fresh|oldslot`,
   kill-torture and build-ID tests, Python image verifier.
-- Next: **M5** (recoverable panics, `crash` flavours, double-fault task gate recovery).
+- **M5 done** (tag `m5`): recoverable panics (exceptions, double fault via
+  task gate, kernel assertions), escalating rewind offer with stop-thread /
+  older-slot / fresh-world answers, `crash` flavours, panic tests.
+  (Full TCG run of the M5 tests still to do together with M6.)
+- Next: **M6** (notepad, snake, humour, README, final TCG run, horizon measurement).
 
 ## Architecture notes (decisions already made)
 - Memory: kernel identity-mapped at 1 MiB (text/rodata RO, page 0 absent);
@@ -91,6 +95,21 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - Harness: after boot use `vm.wait_boot()` (boot line + status), not a prompt.
   Torture bounds use (tick, count) samples vs `flush_ticks`; samples newer
   than the resumed image are dropped each boot (abandoned future).
+
+## Panic internals (panic.zig)
+- Entries: `exceptionEntry` (stub saved regs in idt.exc_regs, panic stack),
+  `doubleFaultMain` (task gate; calls gdt.leaveDoubleFaultTask first),
+  `call` (Zig panics; copies msg, switches to panic stack). All -> `handle()`.
+- Halts if `history.critical` / `disk.critical` / nested / before `ready`.
+- Offer rules: y if hist>0 or level==0; s from level>=1 when a thread
+  faulted; o if (hist==0 or already rewound to base) and older slot usable;
+  f if level>0 or hist==0; n always. Distance = 2*5^level epochs, clamped.
+  Level resets after max(10 s, 2*last distance) of world-run time.
+- Serial markers for tests: `@@panic begin`, `@@panic offer level= options=
+  history= distance=`, `@@panic ready` (after a 300 ms drain), `@@panic
+  resumed`, `@@panic halted`.
+- After a rewind the shell may still have the fatal command typed on its
+  line (not yet entered): tests rub it out with backspaces, never "\r".
 
 ## Measured facts
 - World pause per flush under KVM: 1-3 ms (incremental and full, young

@@ -15,6 +15,7 @@ const layout = @import("layout.zig");
 const kbd = @import("kbd.zig");
 const disk = @import("disk.zig");
 const ata = @import("ata.zig");
+const kpanic = @import("panic.zig");
 const root = @import("world/root.zig");
 
 pub const ESCAPE: u8 = 0x02;
@@ -23,6 +24,11 @@ const State = enum { idle, command, number };
 var state: State = .idle;
 var pending: u8 = 0;
 var number: u32 = 0;
+
+/// Forget a half-received command.
+pub fn reset() void {
+    state = .idle;
+}
 
 pub fn reply(comptime f: []const u8, args: anytype) void {
     var b: [720]u8 = undefined;
@@ -148,6 +154,7 @@ fn status() void {
         history.last_dirty,  history.ticksBack(), history.slotsUsed(), history.SLOTS,
         paging.world_phys,   layout.WORLD_PAGES,
     });
+    reply("panic level={d} recovered={d}", .{ kpanic.levelNow(), kpanic.recovered });
     reply("disk flush_seq={d} flush_ticks={d} hold={s} slot={d} next_seq={d} probation={d} boot={s} away={d} flushes={d} cache_flushes={d} last_ok={d} pending={d} flush_ms={d} total_ms={d} flush_pages={d} full_ms={d} full_pages={d} incr_ms={d} incr_max_ms={d}", .{
         disk.last_seq,       disk.last_ticks,
         @tagName(disk.hold()), disk.cur_slot,       disk.next_seq,

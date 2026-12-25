@@ -38,6 +38,11 @@ pub var kticks: u32 = 0;
 /// The kernel's own note of which thread it resumed last, so the panic
 /// path can name the culprit without reading the world.
 pub var last_resumed: u32 = root.NONE;
+pub var last_resumed_prog: u8 = 0;
+
+/// Ticks for which the world has actually run since boot. Kernel time:
+/// never rewinds, and does not advance while time is stopped.
+pub var run_ticks: u32 = 0;
 
 const FRAME_EAX = 7;
 const FRAME_EBX = 4;
@@ -83,6 +88,7 @@ fn onTimer() void {
     if (!timeline.stopped) {
         const r = root.root();
         r.ticks +%= 1;
+        run_ticks +%= 1;
         // Every thread's context is saved in the world at this point, and
         // we are on the kernel stack with interrupts off: a moment that
         // can become an epoch.
@@ -216,6 +222,7 @@ pub fn exit() noreturn {
         const r = root.root();
         if (r.current != tid) r.current = tid;
         last_resumed = tid;
+        last_resumed_prog = r.threads[tid].prog;
         const esp = r.threads[tid].esp;
         in_world = 1;
         asm volatile (

@@ -11,6 +11,7 @@ const programs = @import("programs.zig");
 const keymap = @import("../keymap.zig");
 const layout = @import("../layout.zig");
 const svc = @import("../svc.zig");
+const crash = @import("crash.zig");
 
 const Key = keymap.Key;
 const Event = root.Event;
@@ -246,7 +247,7 @@ fn execute(line: []const u8) void {
     } else if (eql(cmd, "history")) {
         historyCmd(args.number() orelse 10);
     } else if (eql(cmd, "crash")) {
-        asm volatile ("ud2");
+        crash.run(args.next() orelse "");
     } else {
         con.print("unknown command: {s} (try 'help')\n", .{cmd});
     }
@@ -269,6 +270,7 @@ fn help() void {
         \\  undo [SECONDS]    rewind the whole machine (default 5 s); no redo
         \\  sync              write the world to disk now (it is saved every 2 s anyway)
         \\  forget            start a fresh world and make it the one on disk
+        \\  crash [FLAVOUR]   go wrong on purpose ('crash' lists the ways), then rewind
         \\Time travel (kernel hotkeys; they work whatever the world is doing):
         \\  F9 / F10          stop time and step back / step forward one shadow
         \\  Shift+F9 / F10    the same, a second at a time; hold a key to scrub
@@ -329,7 +331,7 @@ fn startBackground(prog: u8) void {
 
 fn stop(name: []const u8) void {
     const prog = programs.byName(name) orelse {
-        con.write("usage: stop count|spin|churn\n");
+        con.write("usage: stop count|spin|churn|bomb\n");
         return;
     };
     if (programs.table[prog].kind != .background) {

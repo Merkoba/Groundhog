@@ -410,6 +410,15 @@ pub fn abandon() void {
     }
 }
 
+pub fn tscPerMs() u64 {
+    return tsc_per_ms;
+}
+
+/// A resumed world that panics starts its ten quiet seconds again.
+pub fn restartProbation() void {
+    if (probation > 0) probation = PROBATION_TICKS;
+}
+
 pub fn pending() bool {
     return stage != .idle;
 }
@@ -478,6 +487,7 @@ pub fn loadOlder() bool {
     const slot = targetSlot();
     if (!loadSlot(slot)) return false;
     history.gen += 1;
+    away_secs = rtc.now() -| slots[slot].rtc;
     adopt(slot);
     return true;
 }

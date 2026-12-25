@@ -27,8 +27,8 @@ class Boot(unittest.TestCase):
         """A CPU exception prints a readable register dump."""
         with harness.VM() as vm:
             vm.wait_for(r"\n> $", 20)
-            vm.send("crash\r")
-            vm.wait_for(r"CPU EXCEPTION 6: invalid opcode", 10)
+            vm.send("crash div\r")
+            vm.wait_for(r"CPU EXCEPTION 0: divide error", 10)
             vm.wait_for(r"eip=[0-9a-f]{8}", 10)
             vm.wait_for(r"esp=[0-9a-f]{8}", 10)
 
