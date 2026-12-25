@@ -60,7 +60,7 @@ pub const Screen = struct {
     cursor_on: bool,
 };
 
-pub const INQ_LEN = 64;
+pub const INQ_LEN = 512; // a burst longer than this is dropped
 
 /// Input events: the top byte is the kind, the rest is the payload.
 pub const Event = struct {
