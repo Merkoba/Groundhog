@@ -22,7 +22,7 @@ class World(unittest.TestCase):
             self.assertEqual(len(rows), 25)
             self.assertEqual(rows[1].strip(), ">")
             self.assertTrue(all(r.strip() == "" for r in rows[2:24]))
-            self.assertIn("GROUNDHOG", rows[24])
+            self.assertIn("| history ", rows[24])
 
     def test_count_and_tray(self):
         with harness.VM() as vm:
@@ -88,7 +88,7 @@ class World(unittest.TestCase):
             self.assertEqual(rows[1], "> echo " + "z" * 73)
             self.assertEqual(rows[2], "z" * 80)
             self.assertEqual(rows[3], "z" * (200 - 5 - 73 - 80))
-            self.assertIn("GROUNDHOG", rows[24])
+            self.assertIn("| history ", rows[24])
 
     def test_keyboard_arrows_and_shift(self):
         with harness.VM() as vm:

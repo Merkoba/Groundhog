@@ -14,6 +14,7 @@ const multiboot = @import("multiboot.zig");
 const paging = @import("paging.zig");
 const layout = @import("layout.zig");
 const sched = @import("sched.zig");
+const history = @import("history.zig");
 const statusbar = @import("statusbar.zig");
 const kpanic = @import("panic.zig");
 const fmt = @import("fmt.zig");
@@ -66,6 +67,7 @@ pub fn freshWorld() void {
         if (paging.isMapped(p)) @memset(paging.worldPage(p), 0);
     }
     genesis.create(rtc.now());
+    history.reset();
 }
 
 export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
@@ -78,7 +80,7 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
     pic.init();
     pit.init();
     kbd.init();
-    paging.init(layout.JOURNAL_SLOTS * layout.PAGE);
+    paging.init(history.REGION_BYTES);
     klog("paging on: world {x:0>8} (phys {x:0>8}), shadow phys {x:0>8}, journal phys {x:0>8} ({d} MiB)", .{
         layout.WORLD_BASE, paging.world_phys, paging.shadow_phys, paging.journal_phys, paging.journal_bytes >> 20,
     });

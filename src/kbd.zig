@@ -99,6 +99,11 @@ pub fn scancode(sc: u8) ?Event {
     return ev;
 }
 
+/// Stop repeating the key that is held (it has just been swallowed).
+pub fn cancelRepeat() void {
+    repeat_code = 0;
+}
+
 /// Called on every timer interrupt; returns a repeat of the held key.
 pub fn tick() ?Event {
     if (repeat_code == 0) return null;

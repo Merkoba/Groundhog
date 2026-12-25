@@ -52,3 +52,23 @@ input.last_cr
 ctl.state               # control-channel parser
 ctl.pending
 ctl.number
+
+# -- history: the journal's bookkeeping never rewinds --
+history.epoch
+history.base
+history.top
+history.gen             # timeline generation
+history.slot_head
+history.slot_tail
+history.page_crc        # checksum of every shadow page
+history.page_zero
+history.world_sum
+history.stale           # per disk slot: pages changed since it was written
+history.last_dirty
+history.critical        # set while shadow/journal are mid-change
+
+# -- timeline: the kernel's controls of time --
+timeline.stopped
+timeline.note_buf       # status bar message ("rewound 10.0 s")
+timeline.note_len
+timeline.note_until

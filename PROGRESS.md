@@ -8,7 +8,11 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - **M2 done** (tag `m2`): paging, world region, heap, preemptive threads,
   virtual screen + tray, shell built-ins, count/spin/churn, basic control
   channel (status, screen dump, counters), mutable-globals allowlist test.
-- Next: **M3** (shadows, journal, scrubbing, undo, full control channel, status bar).
+- **M3 done** (tag `m3`): shadows at 10 Hz from PTE Dirty bits, journal ring
+  with swap-based back/forward, per-page CRC32 + folded world checksum,
+  time stop/scrub hotkeys with kernel key repeat, `undo`, `history`,
+  control channel (s e r b B f F p c v d n), status bar.
+- Next: **M4** (persistence: two-slot crash-consistent flush, resume, build ID, forget).
 
 ## Architecture notes (decisions already made)
 - Memory: kernel identity-mapped at 1 MiB (text/rodata RO, page 0 absent);
@@ -51,7 +55,24 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
   `query.cpu_features_sub.addFeature(@backingInt(F.sse))`.
 - Function parameters may not shadow file-scope declarations.
 
+## History internals (history.zig / timeline.zig)
+- Journal region = epoch records (16 B each, ring by epoch % SLOTS) + u16
+  slot->page table + page slots. `epoch`/`base`/`top`/`gen`; record n holds
+  pre-images of pages changed between n-1 and n plus checksum of epoch n.
+  Stepping swaps slot <-> shadow and copies to world, so the same code goes
+  back and forward. `truncateFuture()` on resume/undo bumps `gen`.
+- Checksum: zlib CRC32 per page; world sum = sum of mix(crc, page) (see
+  `mix` in history.zig and harness.py, they must match).
+- `history.stale[slot][page]` is marked on every shadow copy and restore (for M4).
+- `history.critical` is set around shadow/journal mutation (for M5).
+- Tests: `harness.build_variant("small", "-Djournal-mb=32")` builds into
+  `.tmp/build-small`; use `vm.wait_epochs(n)` not wall sleeps for world time.
+- QEMU `sendkey K ms` queues press, delay, release, delay: the harness
+  blocks 2x hold. Monitor file paths must be quoted (`pmemsave a n "path"`).
+
 ## Measured facts
+- Idle shell dirties 1.1 pages/epoch; with `count` 3.0 pages/epoch
+  (root, screen, count's stack) => 131072 slots / 30 pages/s = ~72 min.
 - QEMU passes the kernel path as the first word of the Multiboot cmdline.
 - QEMU reports 1022 MiB usable above 1 MiB with `-m 1024`.
 

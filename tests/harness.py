@@ -47,6 +47,51 @@ def new_disk(directory, name="disk.img"):
     return path
 
 
+def build_variant(name, *zig_args):
+    """Build a kernel with extra `zig build` options into .tmp/build-<name>
+    and return the path of its kernel.elf."""
+    os.makedirs(TMP_ROOT, exist_ok=True)
+    prefix = os.path.join(TMP_ROOT, "build-" + name)
+    subprocess.run(["zig", "build", "-p", prefix] + list(zig_args), cwd=ROOT, check=True)
+    return os.path.join(prefix, "bin", "kernel.elf")
+
+
+# ---- the kernel's checksums, recomputed independently ----
+
+PAGE = 4096
+WORLD_PAGES = 4096
+PAGE_STACKS = 16
+MAX_THREADS = 16
+STACK_SLOT_PAGES = 16
+
+
+def is_hole(page):
+    lo, hi = PAGE_STACKS, PAGE_STACKS + MAX_THREADS * STACK_SLOT_PAGES
+    return lo <= page < hi and (page - PAGE_STACKS) % STACK_SLOT_PAGES == 0
+
+
+def mix(crc, page):
+    h = crc ^ ((page * 0x9E3779B1 + 0x7F4A7C15) & 0xFFFFFFFF)
+    h ^= h >> 16
+    h = (h * 0x85EBCA6B) & 0xFFFFFFFF
+    h ^= h >> 13
+    h = (h * 0xC2B2AE35) & 0xFFFFFFFF
+    h ^= h >> 16
+    return h
+
+
+def world_sum(data):
+    """Whole-world checksum of a raw dump of the world region."""
+    import zlib
+    assert len(data) == PAGE * WORLD_PAGES
+    total = 0
+    for p in range(WORLD_PAGES):
+        if is_hole(p):
+            continue
+        total = (total + mix(zlib.crc32(data[p * PAGE:(p + 1) * PAGE]), p)) & 0xFFFFFFFF
+    return total
+
+
 class Timeout(Exception):
     pass
 
@@ -259,6 +304,52 @@ class VM:
                 rows.append(line[3:])
         return rows
 
+    def epoch(self):
+        """(epoch, gen, sum) of the newest shadow, in one reply."""
+        r = self.ctl("e", reply="epoch")
+        return r["epoch"], r["gen"], r["sum"]
+
+    def rewind(self, n):
+        return self.ctl("r%d\n" % n, reply="rewind|error", timeout=60)
+
+    def dump_world(self):
+        """The world's bytes as QEMU sees them (time should be stopped)."""
+        st = self.status()
+        path = os.path.join(self.dir, "world-%d.bin" % time.time_ns())
+        try:
+            self.pmemsave(st["world_phys"], PAGE * st["world_pages"], path)
+            with open(path, "rb") as f:
+                return f.read()
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def wait_epochs(self, n, timeout=60):
+        """Wait until the world has lived through n more epochs (0.1 s of
+        world time each), however fast or slow the emulation is."""
+        start = self.status()["epoch"]
+        deadline = time.time() + timeout * slow()
+        while True:
+            st = self.status()
+            if st["epoch"] >= start + n:
+                return st
+            if time.time() > deadline:
+                raise Timeout("world did not advance %d epochs" % n)
+            time.sleep(0.03)
+
+    def wait_gen(self, gen, timeout=20):
+        """Wait until the timeline generation is at least `gen`."""
+        deadline = time.time() + timeout * slow()
+        while True:
+            st = self.status()
+            if st["gen"] >= gen:
+                return st
+            if time.time() > deadline:
+                raise Timeout("timeline generation never reached %d" % gen)
+            time.sleep(0.03)
+
     def counters(self):
         return self.ctl("n", reply="count")
 
@@ -286,10 +377,19 @@ class VM:
         return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
 
     def sendkey(self, key, hold_ms=None):
+        """Press a key on the emulated PS/2 keyboard. With hold_ms the key
+        is held that long; this call then blocks until QEMU's input queue
+        is free again.
+
+        QEMU queues press, delay(hold), release, delay(hold): any key sent
+        during the trailing delay is not lost but delivered late, so wait
+        out both delays before returning."""
         if hold_ms is None:
             self.monitor("sendkey %s" % key)
+            time.sleep(0.22)
         else:
             self.monitor("sendkey %s %d" % (key, hold_ms))
+            time.sleep(2 * hold_ms / 1000.0 + 0.2)
 
     def type_keys(self, text):
         """Type text through the emulated PS/2 keyboard."""
@@ -303,13 +403,12 @@ class VM:
             else:
                 k = ch
             self.sendkey(k)
-            time.sleep(0.12 * (2 if accel() == "tcg" else 1))
 
     def screendump(self, png_path):
         """Dump the VGA screen to a PNG (returns the path)."""
         from PIL import Image
         ppm = png_path + ".ppm"
-        self.monitor("screendump %s" % ppm)
+        self.monitor('screendump "%s"' % ppm)
         deadline = time.time() + 10
         while not (os.path.exists(ppm) and os.path.getsize(ppm) > 0) and time.time() < deadline:
             time.sleep(0.05)
@@ -318,7 +417,9 @@ class VM:
         return png_path
 
     def pmemsave(self, addr, size, path):
-        self.monitor("pmemsave 0x%x %d %s" % (addr, size, path))
+        out = self.monitor('pmemsave 0x%x %d "%s"' % (addr, size, path))
+        if "invalid" in out or "rror" in out:
+            raise RuntimeError("pmemsave failed: " + out[-200:])
         deadline = time.time() + 20
         while not (os.path.exists(path) and os.path.getsize(path) >= size) and time.time() < deadline:
             time.sleep(0.05)

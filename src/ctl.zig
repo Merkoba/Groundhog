@@ -8,6 +8,11 @@ const serial = @import("serial.zig");
 const vga = @import("vga.zig");
 const fmt = @import("fmt.zig");
 const sched = @import("sched.zig");
+const history = @import("history.zig");
+const timeline = @import("timeline.zig");
+const paging = @import("paging.zig");
+const layout = @import("layout.zig");
+const kbd = @import("kbd.zig");
 const root = @import("world/root.zig");
 
 pub const ESCAPE: u8 = 0x02;
@@ -62,22 +67,70 @@ fn takesNumber(c: u8) bool {
 }
 
 fn run(c: u8, n: u32) void {
-    _ = n;
     switch (c) {
         's' => status(),
+        'e' => reply("epoch epoch={d} gen={d} sum=0x{x:0>8}", .{ history.epoch, history.gen, history.recordedSum(history.epoch) }),
+        'r' => rewindTo(n),
+        'b' => stepCmd(.back),
+        'B' => stepCmd(.back_fast),
+        'f' => stepCmd(.forward),
+        'F' => stepCmd(.forward_fast),
+        'p' => stepCmd(.stop),
+        'c' => {
+            if (!timeline.stopped) return reply("error not stopped", .{});
+            timeline.@"resume"();
+            reply("resumed epoch={d} gen={d}", .{ history.epoch, history.gen });
+        },
+        'v' => verify(),
         'd' => dumpScreen(),
         'n' => counters(),
         else => reply("error unknown command '{c}'", .{c}),
     }
 }
 
-fn status() void {
-    const r = root.root();
-    var threads: u32 = 0;
-    for (&r.threads) |*t| {
-        if (t.state != .free) threads += 1;
+/// The same steps as the hotkeys, through the same code path.
+fn stepCmd(h: kbd.Hotkey) void {
+    if (!timeline.stopped and (h == .forward or h == .forward_fast)) return reply("error not stopped", .{});
+    timeline.hotkey(h);
+    reply("step epoch={d} gen={d} top={d} oldest={d} stopped={d} sum=0x{x:0>8}", .{
+        history.epoch, history.gen, history.top, history.base, @intFromBool(timeline.stopped), history.world_sum,
+    });
+}
+
+/// Rewind (or go forward) to epoch n and leave time stopped there. Uses
+/// the full scan: every mapped byte of the live world is read again.
+fn rewindTo(n: u32) void {
+    timeline.stop();
+    if (n < history.base or n > history.top) {
+        return reply("error epoch {d} out of range oldest={d} top={d} stopped=1", .{ n, history.base, history.top });
     }
-    reply("status ticks={d} kticks={d} threads={d} focus={d}", .{ r.ticks, sched.kticks, threads, r.focus });
+    history.moveTo(n);
+    sched.refresh();
+    const scan = history.fullScan();
+    const ok = scan.sum == scan.recorded and scan.shadow_equal;
+    reply("rewind epoch={d} gen={d} sum=0x{x:0>8} recorded=0x{x:0>8} shadow_equal={d} ok={d}", .{
+        history.epoch, history.gen, scan.sum, scan.recorded, @intFromBool(scan.shadow_equal), @intFromBool(ok),
+    });
+    if (!ok) @panic("full-scan checksum mismatch after rewind");
+}
+
+/// Full scan on demand: live world against the recorded checksum, and
+/// against the shadow byte for byte. Only meaningful while time is stopped.
+fn verify() void {
+    if (!timeline.stopped) return reply("error verify needs time stopped", .{});
+    const scan = history.fullScan();
+    reply("verify epoch={d} gen={d} sum=0x{x:0>8} recorded=0x{x:0>8} cached=0x{x:0>8} shadow_equal={d} dirty={d}", .{
+        history.epoch, history.gen, scan.sum, scan.recorded, scan.cached, @intFromBool(scan.shadow_equal), paging.countDirty(),
+    });
+}
+
+fn status() void {
+    reply("status epoch={d} gen={d} oldest={d} top={d} stopped={d} ticks={d} kticks={d} dirty={d} hist_ticks={d} slots_used={d} slots={d} world_phys=0x{x} world_pages={d}", .{
+        history.epoch,       history.gen,   history.base,        history.top,
+        @intFromBool(timeline.stopped), root.root().ticks, sched.kticks,
+        history.last_dirty,  history.ticksBack(), history.slotsUsed(), history.SLOTS,
+        paging.world_phys,   layout.WORLD_PAGES,
+    });
 }
 
 /// Named values from the world, so tests need not scrape the screen.

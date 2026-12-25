@@ -4,6 +4,7 @@ const kbd = @import("kbd.zig");
 const keymap = @import("keymap.zig");
 const root = @import("world/root.zig");
 const ctl = @import("ctl.zig");
+const timeline = @import("timeline.zig");
 
 const EscState = enum { none, esc, csi };
 
@@ -20,14 +21,29 @@ fn deliver(key: u8) void {
 
 pub fn keyboard(ev: kbd.Event) void {
     switch (ev) {
-        .key => |k| deliver(k),
-        .hotkey => {},
+        .hotkey => |h| timeline.hotkey(h),
+        .key => |k| {
+            if (timeline.stopped) {
+                // Any ordinary key lets time run on. The key itself is
+                // swallowed: resuming never types a stray character.
+                timeline.@"resume"();
+                kbd.cancelRepeat();
+                return;
+            }
+            deliver(k);
+        },
     }
 }
 
 /// One byte from COM1.
 pub fn serialByte(b: u8) void {
     if (ctl.feed(b)) return;
+    if (timeline.stopped) {
+        // While time is stopped, serial bytes that are not control-channel
+        // commands are dropped: they neither reach the world nor resume.
+        reset();
+        return;
+    }
     const was_cr = last_cr;
     last_cr = b == '\r';
     switch (esc_state) {
@@ -71,7 +87,7 @@ pub fn tick() void {
         esc_age += 1;
         if (esc_age >= ESC_TIMEOUT) {
             esc_state = .none;
-            deliver(keymap.Key.esc);
+            if (!timeline.stopped) deliver(keymap.Key.esc);
         }
     }
 }

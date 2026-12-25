@@ -213,6 +213,17 @@ fn execute(line: []const u8) void {
         startBackground(programs.CHURN);
     } else if (eql(cmd, "stop")) {
         stop(args.next() orelse "");
+    } else if (eql(cmd, "undo")) {
+        const ds = parseSeconds(args.next() orelse "5") orelse {
+            con.write("usage: undo [SECONDS]   (for example: undo 2.5)\n");
+            return;
+        };
+        if (ds == 0) return;
+        // If this works, the shell that typed it never did.
+        sys.undo(ds);
+        con.write("undo: there is no history to go back to yet\n");
+    } else if (eql(cmd, "history")) {
+        historyCmd(args.number() orelse 10);
     } else if (eql(cmd, "crash")) {
         asm volatile ("ud2");
     } else {
@@ -233,8 +244,53 @@ fn help() void {
         \\  spin              start a tight loop that never yields
         \\  churn [PAGES]     rewrite PAGES heap pages every tick (default 64)
         \\  stop NAME         stop count, spin or churn
+        \\  history [N]       the last N epochs: age and pages changed
+        \\  undo [SECONDS]    rewind the whole machine (default 5 s); no redo
+        \\Time travel (kernel hotkeys; they work whatever the world is doing):
+        \\  F9 / F10          stop time and step back / step forward one shadow
+        \\  Shift+F9 / F10    the same, a second at a time; hold a key to scrub
+        \\  F11               stop time here; F12 or any other key lets it run on
+        \\  Use the hotkeys, not 'undo', when you might want to come back.
         \\
     );
+}
+
+/// "12" or "2.5" seconds -> tenths of a second.
+fn parseSeconds(text: []const u8) ?u32 {
+    var whole: u32 = 0;
+    var tenths: u32 = 0;
+    var seen_dot = false;
+    var digits: u32 = 0;
+    for (text) |c| {
+        if (c == '.' and !seen_dot) {
+            seen_dot = true;
+        } else if (c >= '0' and c <= '9') {
+            if (!seen_dot) {
+                if (whole > 1_000_000) return null;
+                whole = whole * 10 + (c - '0');
+            } else if (digits == 0) {
+                tenths = c - '0';
+                digits = 1;
+            }
+        } else return null;
+    }
+    return whole * 10 + tenths;
+}
+
+fn historyCmd(n: u32) void {
+    const st = svc.historyStats();
+    const now = root.root().ticks;
+    con.print("epoch {d} (timeline {d}); oldest {d}: {d}.{d} s of history\n", .{
+        st.epoch, st.gen, st.base, st.ticks_back / 100, (st.ticks_back / 10) % 10,
+    });
+    con.print("journal: {d} of {d} pages in use\n", .{ st.slots_used, st.slots });
+    var entries: [20]svc.HistEntry = undefined;
+    const got = svc.historyList(entries[0..@min(n, entries.len)]);
+    con.write("   EPOCH    AGE(s)  PAGES\n");
+    for (entries[0..got]) |e| {
+        const age = now -% e.tick;
+        con.print("{d: >8} {d: >6}.{d:0>2} {d: >6}\n", .{ e.epoch, age / 100, age % 100, e.pages });
+    }
 }
 
 fn startBackground(prog: u8) void {

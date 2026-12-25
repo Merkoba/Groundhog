@@ -19,6 +19,8 @@ const serial = @import("serial.zig");
 const vga = @import("vga.zig");
 const input = @import("input.zig");
 const statusbar = @import("statusbar.zig");
+const history = @import("history.zig");
+const timeline = @import("timeline.zig");
 const root = @import("world/root.zig");
 const thread = @import("world/thread.zig");
 const sys = @import("world/sys.zig");
@@ -76,9 +78,32 @@ fn onTimer() void {
     kticks +%= 1;
     if (kbd.tick()) |ev| input.keyboard(ev);
     input.tick();
-    root.root().ticks +%= 1;
+    if (!timeline.stopped) {
+        const r = root.root();
+        r.ticks +%= 1;
+        // Every thread's context is saved in the world at this point, and
+        // we are on the kernel stack with interrupts off: a moment that
+        // can become an epoch.
+        if (r.ticks % timeline.SHADOW_TICKS == 0) history.snapshot();
+    }
     if (kticks % 2 == 0) repaint();
     if (kticks % 10 == 0) statusbar.draw();
+}
+
+/// Bring the hardware screen and the status bar up to date right now.
+pub fn refresh() void {
+    repaint();
+    statusbar.draw();
+}
+
+/// Time has just been stopped at the present.
+pub fn onStop() void {
+    refresh();
+}
+
+/// Time is running again.
+pub fn onResume() void {
+    refresh();
 }
 
 /// Project the world's virtual screen onto the hardware.
@@ -105,6 +130,9 @@ fn syscall() void {
         },
         sys.EXIT => thread.kill(r.current),
         sys.WAIT_FOCUS => t.state = .wait_focus,
+        // The world is replaced underneath us: nothing of `t` or `f` may
+        // be touched afterwards.
+        sys.UNDO => timeline.undo(arg),
         else => f[FRAME_EAX] = 0xFFFF_FFFF,
     }
 }
@@ -152,6 +180,10 @@ fn pick() ?u32 {
 /// or idle until the next interrupt. Never returns, and never returns
 /// through any frame of the caller.
 pub fn exit() noreturn {
+    // While time is stopped nothing is scheduled and the world is not
+    // touched at all, not even to look for a runnable thread (looking
+    // completes pending waits, which writes).
+    if (timeline.stopped) idle();
     if (pick()) |tid| {
         const r = root.root();
         if (r.current != tid) r.current = tid;
