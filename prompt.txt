@@ -1,0 +1,564 @@
+Build Groundhog: a toy operating system with a whole-machine undo button
+=========================================================================
+
+What this is and why
+--------------------
+I want to write an operating system kernel for bucket-list reasons. It is an
+experiment and a toy, not a product: it does not need to be fast, secure,
+portable, or general. It needs to boot in a VM, be genuinely my own kernel
+(no Linux, no existing kernel underneath), and have one unusual idea at its
+centre that it actually delivers on.
+
+The idea: every operating system treats time as one-way. Groundhog does not.
+The whole machine can be rewound. There is no filesystem and no "save":
+all state lives in one persistent world, the kernel records how that world
+changes several times a second, and you can step the entire machine back in
+time: every running program, mid-computation, not just one app. Losing power
+is just another thing you wake up from: kill the VM mid-keystroke, boot again,
+and you are back where you were. The name is from Groundhog Day: it keeps
+waking up in the same day.
+
+Please build the whole thing in this session, working autonomously from start
+to finish. Make the design decisions yourself and record the notable ones in
+the README; do not stop to ask me about choices you can reasonably make. Only
+come back to me if something is truly blocked (for example, the network is
+down and QEMU cannot be fetched). I would much rather have a smaller system
+where everything described below really works than a larger one that is half
+wired up. If you run short of time or energy, stop at a milestone boundary
+with everything up to it working and tested, and tell me where you stopped.
+
+
+Where to work
+-------------
+The current working directory, /mnt/struct_1/code/groundhog, is the project
+root. It contains only this file (prompt.txt); leave it in place and commit
+it with the rest. Put everything here, not in a nested groundhog/ directory.
+Do not touch anything outside this directory. Run `git init` here and commit
+at each milestone so there is always a working state to fall back to. Do not
+add a remote or push. Add a .gitignore for build output, caches and disk
+images. The filesystem has plenty of room for this project but is 90% full,
+so do not leave large artefacts (many disk images, screendumps, logs) lying
+around after tests.
+
+
+The machine you are on (checked on 2026-12-25)
+----------------------------------------------
+- NixOS 26.11, x86_64, AMD CPU (SVM), 12 cores, 62 GB RAM, /dev/kvm is
+  present and world-accessible.
+- Installed on the host: zig 0.17.1, gcc 16.2, binutils (ld, objcopy,
+  objdump, readelf), python 3.14 with Pillow, ImageMagick (magick), git,
+  socat, timeout.
+- NOT installed: qemu, make, nasm, clang, rust, grub-mkrescue, xorriso, gdb,
+  expect.
+- nix and nix-shell work; nixpkgs has qemu 11.1.2 and gdb 17.2. Get QEMU (and
+  gdb or anything else you need) through a `shell.nix` committed in the
+  project, so that `nix-shell --run "..."` is the one way to build, run and
+  test. nix-shell is not pure, so the host zig stays on PATH inside it; do
+  not use `--pure`, and do not pull a different Zig version from nixpkgs.
+  The first invocation downloads packages and can take a few minutes.
+- Zig 0.17.1 is newer than most written examples. The build system API,
+  calling-convention names, inline assembly syntax and std.io have all changed
+  repeatedly across Zig releases. Before writing build.zig or low-level code,
+  look at what this version actually wants (`zig init` in a scratch directory
+  shows a current build.zig; the std source ships with the compiler; `zig env`
+  shows where). Trust the installed compiler over memory.
+- Write the test harness in Python using only the standard library (and
+  Pillow for looking at screendumps). No pexpect.
+
+
+Recommended platform (change it if you have a good reason)
+----------------------------------------------------------
+- Language: Zig, freestanding, with small amounts of assembly inside Zig
+  files. This avoids needing a cross toolchain, make, or nasm.
+- Target: 32-bit x86 (i386) protected mode with paging, booted through a
+  Multiboot 1 header so that `qemu-system-i386 -kernel kernel.elf` loads it
+  directly. No bootloader, no ISO, no GRUB needed for the main path. I
+  suggest 32-bit because QEMU's `-kernel` only accepts a 32-bit Multiboot ELF,
+  and getting into long mode adds a trampoline that buys nothing here. If you
+  prefer x86_64 and have a boot path you trust, that is fine too (its IST
+  stacks make point 8 below easier).
+- Everything runs in ring 0. No user mode, no syscalls, no process isolation.
+  "Programs" are kernel threads built into the image.
+- Single CPU. Do not bring up SMP. Give the VM a fixed amount of RAM
+  (256 MiB is plenty) and say so in the run script.
+- Devices: VGA text mode (80x25), PS/2 keyboard, PIT timer, 8259 PIC, COM1
+  serial, ATA PIO disk on the legacy IDE controller, CMOS real-time clock.
+  All of these are simple polled or single-IRQ drivers on QEMU's default
+  i386 machine.
+- Things that commonly bite on this platform: the compiler emitting SSE
+  instructions before SSE is enabled (simplest is to build with SSE, MMX and
+  x87 turned off and soft float, so a thread context is just the integer
+  registers and EFLAGS); the stack being unaligned or missing at entry;
+  forgetting to remap the PIC before enabling interrupts; a triple fault
+  looking like a silent reboot (run QEMU with `-no-reboot -d int,cpu_reset`
+  and a serial log when debugging, and get a serial `print` working before
+  anything else).
+
+
+The core design: the world, shadows, and rewinding
+--------------------------------------------------
+This is the part that matters, so here is what I have already thought
+through. Treat the invariants as requirements and the mechanisms as strong
+suggestions.
+
+1. Two kinds of state.
+   - The WORLD: one fixed, contiguous region of memory at a fixed virtual
+     address (something like 8 to 16 MiB is plenty). Everything that should
+     rewind and persist lives here: thread stacks and saved thread contexts,
+     the scheduler's run queue and wait queues, the heap and its allocator
+     metadata, the shell's state, every program's data, the contents of the
+     text screen and its cursor position (a virtual screen buffer, not the
+     VGA memory itself), pending input, and the world's own clock (a tick
+     counter).
+   - The KERNEL: everything else. Code, driver state, the interrupt tables,
+     the history of the world, disk bookkeeping, the status bar, and the
+     physical state of the keyboard (which keys and modifiers are held down
+     right now is a fact about the hardware, not about the world). This
+     never rewinds.
+
+   The invariant: the world must be self-contained. Nothing in the world may
+   depend on kernel data that changes at runtime, and after the world's bytes
+   are replaced wholesale, the kernel must be able to carry on using only
+   what is in the world plus its own state. Pointers from the world into
+   kernel code are acceptable (see the build ID point below); pointers from
+   the world into mutable kernel data are bugs. The hardware screen is a
+   projection of the world: programs only ever write the virtual screen
+   buffer, and the kernel repaints VGA and repositions the hardware cursor
+   from it many times a second and immediately after any rewind or boot.
+
+   Four consequences that are easy to get wrong:
+
+   a. Programs have no mutable globals. An ordinary Zig `var` at file scope
+      lands in the kernel's .data/.bss, outside the world, and silently
+      fails to rewind or persist. All program and shell state must hang off
+      a root structure at the base of the world or be allocated from the
+      world heap. Enforce this mechanically: have a test list the mutable
+      symbols in the kernel image (nm/readelf on .data and .bss) and compare
+      them against a short reviewed allowlist of genuine kernel state.
+
+   b. A saved thread context must never be in the middle of touching kernel
+      state. Everything is ring 0, so a world thread can call straight into
+      a driver; if it is preempted halfway through and that moment becomes a
+      shadow, a later rewind resumes it inside a kernel function whose data
+      has since moved on (a lock it thinks it holds, a half-updated buffer,
+      a half-issued device command). Rule: the kernel is not preemptible.
+      World threads reach mutable kernel state and hardware only through a
+      small set of service functions that run with interrupts disabled from
+      entry to exit and do not block. Interrupts are enabled only while a
+      thread is running world code or the CPU is idling. Anything that
+      blocks, yields, snapshots, rewinds or flushes (waiting for a key,
+      sleep, undo, sync, forget) must not do the work on the caller's stack.
+      Have the thread raise a software interrupt instead, so it enters the
+      kernel through the same stub as the timer: its context is saved in the
+      world, the kernel is on its own stack, and it can switch threads,
+      flush, or rewind and never return, with no special cases.
+
+   c. The world is mapped exactly once. Dirty bits live in page table
+      entries, so a write to world memory through any other mapping (an
+      identity map of physical RAM, a large page covering the same frames)
+      is invisible to the shadow mechanism. Map the world with 4 KiB pages
+      at its one virtual address, make every write, including the kernel's
+      own writes from interrupt handlers, go through that address, and give
+      the shadow and the journal their own separate mappings. Do not set
+      the Global bit on world pages, or reloading CR3 will not flush them.
+
+   d. The world's page mappings never change after boot. Page tables are
+      kernel state and do not rewind, so if mapping or unmapping a page were
+      part of what a program does (a guard page for a newly created thread,
+      say), a rewind would leave the tables describing a future that no
+      longer exists. Fix the layout once: for example a fixed array of
+      thread stack slots, each with a permanently unmapped guard page below
+      it, then the heap. The world is the set of mapped pages in its range;
+      the holes belong to nobody and are skipped by snapshots, checksums and
+      the disk image alike. Only the Accessed and Dirty bits ever change.
+
+2. Shadows (snapshots). Several times a second (around 10 Hz is a good
+   start), at a moment when every thread's context is fully saved inside the
+   world, the kernel records a new point in history, an epoch. I suggest this
+   mechanism: keep a full second copy of the world, the shadow, which always
+   holds the world as it was at the last epoch. At each snapshot, walk the
+   world's page table entries; for every page whose hardware Dirty bit is
+   set, append the shadow's copy of that page (the pre-image) to a history
+   journal tagged with page number and epoch, copy the live page into the
+   shadow, clear the Dirty bit and flush the TLB. The flush is not optional:
+   a TLB entry that still remembers the page as dirty stops the CPU setting
+   the bit again, and later writes are silently missed. To rewind to epoch N,
+   first restore every currently dirty page from the shadow (discarding the
+   unfinished moment since the last epoch), then apply pre-images from the
+   newest epoch back to N, to both the live world and the shadow. The
+   restore itself writes through the world mapping and so sets Dirty bits:
+   clear them and flush the TLB when the rewind is done, so that the world
+   and the shadow are again identical with nothing marked dirty. The journal
+   is a fixed-size ring in kernel memory, several times the size of the
+   world so that even an epoch in which every page changed fits; when it is
+   full the oldest epochs fall off, and the status bar should show how far
+   back you can go.
+
+   Make the journal check itself. Keep a checksum per world page, updated
+   whenever a page is copied into the shadow (persistence needs these
+   anyway), and fold them into one whole-world checksum that is cheap to
+   keep current. Store that value in each epoch's journal record. After any
+   rewind or forward step the kernel can then recompute the checksum from
+   the restored bytes and compare it with what was recorded when that epoch
+   was made; a mismatch is a kernel assertion failure.
+
+   I am suggesting Dirty bits plus a shadow copy rather than write-protecting
+   pages and copying on the write fault, because of a specific trap: with
+   everything in ring 0, a thread's stack is in the world, and if a stack
+   page is read-only the CPU cannot push the page-fault frame onto it, which
+   is an instant double then triple fault. (Ring 0 also ignores read-only
+   pages entirely unless CR0.WP is set.) If you want real fault-driven
+   copy-on-write you need to solve that, for example with x86_64 IST stacks
+   or by never protecting stack pages. Either mechanism is fine as long as
+   the behaviour is correct.
+
+3. Rewinding must not saw off the branch it is sitting on. In ring 0 an
+   interrupt does not switch stacks, so every interrupt (timer, keyboard,
+   serial, and the software interrupt from point 1b) arrives on the
+   interrupted thread's stack, inside the world. Use one entry stub for all
+   of them: save the registers into that thread's context in the world and
+   then switch to a kernel stack outside the world before doing anything
+   else. The stub must also know when it has interrupted the kernel's own
+   idle loop rather than a thread (while time is stopped, for instance) and
+   in that case must not save anything into the world. The code
+   that takes a snapshot or performs a rewind must run on that kernel stack,
+   because it reads or overwrites every world page including the stack of
+   whichever thread was interrupted. After a rewind, do not return through
+   any stack frame: discard the current execution entirely and resume by
+   loading the current thread's saved context from the (now restored) world,
+   exactly as the scheduler would after a timer tick. Interrupts must be off
+   for the duration of a snapshot or rewind.
+
+4. Time is real inside the world. Programs are genuine preemptively scheduled
+   threads with their own stacks, not event handlers, so that a rewind really
+   does put a tight loop back in the middle of an earlier iteration. That is
+   the demonstration that distinguishes this from an editor's undo. A timer
+   interrupt driving round-robin scheduling is enough. Preemption means the
+   structures threads share inside the world (the heap, the screen buffer,
+   the input queue that interrupt handlers also write) need mutual
+   exclusion. Briefly disabling interrupts is enough on one CPU; if you use
+   locks instead, the lock state must itself live in the world.
+
+5. Things that deliberately do not rewind: the hardware, the real-time clock,
+   and the history itself. The world's tick counter rewinds; the CMOS clock
+   does not. Make use of the difference: the system can tell how long it was
+   "asleep" across a power loss, and can show world time and wall time side
+   by side.
+
+6. Controls that live outside the world. A program cannot be trusted to offer
+   its own undo, and after a rewind the shell is back in whatever state it was
+   in at that moment. So the kernel itself must own:
+
+   - Scrubbing, on hotkeys handled in the keyboard interrupt path before
+     input reaches the world. Pressing the back key stops time: the kernel
+     takes one last shadow of the present, freezes the world (no scheduling,
+     no world ticks, no new shadows) and steps back one epoch. While time is
+     stopped, back steps further back and repeats while held, so you can
+     scrub backwards watching the screen un-happen; forward steps toward the
+     present again, all the way to the moment you stopped; a faster variant
+     (for example with Shift) moves a second at a time. Any ordinary key, or
+     a dedicated resume key, lets time run on from the epoch you are looking
+     at, and only then is the future you rewound past discarded. While time
+     is stopped nothing at all writes to the world: no ticks, no queued
+     input, no saved contexts. The disk is flushed once on stopping, so it
+     holds the present, and not again until time runs on; killing the VM
+     while scrubbing must not make the scrubbed-to moment permanent. Stopping
+     time is what makes forward meaningful: if the world resumed after every
+     step, the next shadow would overwrite the future a tenth of a second
+     later. (Forward needs the journal to keep what a rewind replaced, for
+     example by swapping each pre-image with the page it overwrites. If
+     forward proves fiddly, drop it rather than ship it flaky, and say so in
+     the README; stopping time while scrubbing stays either way.)
+     Implement key repeat in the kernel from make and break codes plus the
+     timer, and ignore repeated make codes, rather than relying on the
+     emulated keyboard's typematic repeat; then holding the key in the QEMU
+     window and `sendkey f9 2000` from the monitor behave the same. Pick
+     keys the shell and programs do not need (function keys are fine).
+   - A status bar on one screen row that programs cannot draw on, showing at
+     least the current epoch, how much history is available in seconds,
+     pages dirtied in the last shadow, the state of the last disk flush, and
+     an unmistakable indication when time is stopped.
+   - A control channel on COM1, so the test suite can reach the same kernel
+     controls without a keyboard. Reserve one escape byte that is never
+     passed to the world; the byte after it selects a kernel command. It
+     needs at least: report status (epoch, oldest epoch available, time
+     stopped or running, last flush sequence number); report the current
+     epoch together with the checksum of the world as of that epoch (the
+     shadow), in one reply, so the pair cannot be split by a new shadow;
+     rewind to epoch N, which leaves time stopped and replies with the
+     epoch, the checksum recomputed from the restored bytes, and the
+     checksum recorded when that epoch was made, so a test can inspect the
+     restored world before anything runs; the same back, forward and resume
+     steps as the hotkeys, through the same code path; dump the virtual
+     screen as text; flush to disk now. Replies go only to serial, never
+     into the world,
+     each on its own line with a fixed prefix so the harness can parse them.
+
+   Also provide a shell command, `undo [seconds]`, for rewinding by a given
+   amount without stopping time; it is fine and expected that after it runs
+   the shell is back at an earlier prompt with no memory of the command. The
+   status bar should briefly say what just happened ("rewound 10.0 s").
+
+7. Persistence. Periodically (every second or two, and on a `sync` command)
+   write the world to the virtual disk so that a boot after any interruption
+   resumes it. Requirements:
+   - Crash consistency at every instant. I will kill QEMU with SIGKILL at
+     arbitrary moments, including mid-write. The next boot must always find a
+     complete, checksummed, point-in-time image of the world, never a torn
+     mix of two moments. The shadow is a point-in-time image, which makes it
+     the natural thing to write from, but only while it stays still: a flush
+     can take longer than the gap between shadows, so either run the flush
+     to completion with the world paused, or hold off new shadows until it
+     finishes. Pausing is fine; measure how long the pause is and keep it
+     short by writing only what changed.
+   - Two slots on disk, each with a header carrying a sequence number, the
+     real-time clock reading at the flush (for "how long was I away") and
+     checksums, is one straightforward way. Always overwrite the slot that
+     is not the newest valid one, so one good image exists at every instant.
+     Order matters: write the data, issue the ATA cache-flush command, write
+     the header, flush again. Checksumming the whole world on every flush is
+     too slow, especially under TCG: keep a checksum per page in the header
+     (plus a checksum over the header itself, which spans several sectors
+     and can be torn too), update only the changed entries, and verify every
+     page at boot.
+   - Keep a separate "changed since this slot was last written" page bitmap
+     for each slot. A page belongs in it if a shadow copied it or a rewind
+     or forward step restored it since that slot's last write; rewinds
+     change pages just as running does, and missing them leaves a slot that
+     fails its checksum at the next boot. After boot, treat the slot you did
+     not load from as entirely stale.
+   - Sequence numbers only go up: continue from the highest one found in
+     any intact header at boot, even if that image failed its page checksums
+     or was discarded as incompatible. Otherwise a fresh world starts again
+     from 1, loses every comparison against the stale slot, and is thrown
+     away at each boot.
+   - On boot: pick the newest valid slot, load it into the world and the
+     shadow, clear the Dirty bits the load just set, repaint the screen, and
+     resume the threads mid-flight. If there is no valid image, create a
+     fresh world.
+   - Saved thread contexts and stacks contain return addresses into kernel
+     code, so a world is only valid for the exact kernel binary that wrote it.
+     Embed a build ID (a hash of the kernel image, generated at build time,
+     for example the linker's build-id note read through linker-script
+     symbols) in the disk header; on mismatch, say so clearly and start a
+     fresh world rather than jumping into garbage. Do the same for a
+     world-layout version. Give the build a salt option that changes the
+     build ID without changing behaviour, so the mismatch can be tested.
+     This means every rebuild of the kernel forgets the world. That is an
+     accepted limitation; state it in the README.
+   - Raw disk image file created by the run script if it does not exist,
+     attached as a legacy IDE drive with `format=raw`. The run script must
+     never recreate or truncate an existing image, and the tests must use
+     their own temporary images, never mine.
+   - Persisting the undo history itself, so that you can rewind to before the
+     power loss, is a stretch goal, not a requirement. Without it, history
+     simply starts again from the moment of boot.
+
+8. Panics are recoverable. CPU exceptions (page fault, invalid opcode, divide
+   error, general protection) and kernel assertion failures should print
+   what happened to serial and straight to VGA (not into the world's screen
+   buffer, which is about to be rewound), and then offer:
+   "Something went wrong. Rewind to before it happened? [Y/n]".
+   Yes rewinds a couple of shadows, enough to be before the fault. If the
+   same panic comes straight back, the damage is older than that (a heap
+   scribble can sit for a while before anything trips over it), so each
+   repeated offer should rewind further than the last. The prompt must poll
+   both the keyboard and COM1 for its answer, with interrupts off.
+
+   History does not survive a reboot, so a world can be flushed with the
+   damage already in it (or with the fatal command already queued) and then
+   panic straight after the next boot with nothing to rewind to. Do not let
+   that brick the machine: when there is no history left, the offer becomes
+   loading the older disk slot, and failing that, starting a fresh world.
+
+   Make faults possible to catch in the first place: leave page 0 unmapped
+   so a null dereference really faults, and map kernel code and read-only
+   data read-only with CR0.WP set so a wild write cannot rewrite the kernel.
+   (Keep the GDT and every TSS in writable memory: the CPU itself writes
+   Accessed and Busy bits into them, and faults if it cannot.) Give heap
+   blocks check words that the allocator verifies, so a scribble is found
+   as an assertion failure at the next allocation or free instead of
+   passing unnoticed. Kernel data, the shadow and the journal remain
+   writable by any thread; that is an accepted limitation of ring 0, to be
+   stated in the README.
+
+   On i386 in ring 0 the CPU pushes the exception frame onto whatever stack
+   is current, so handlers should move to a dedicated panic stack as their
+   first act, and a fault with a broken stack pointer (a stack overflow, a
+   trashed ESP) becomes a double fault that cannot be delivered at all
+   unless the double-fault vector is a task gate with its own TSS and stack.
+   Set that task gate up, with every field of its TSS valid (CR3 above all:
+   a zero there is its own triple fault); without the gate those cases are
+   a silent triple fault.
+   The guard page below each stack slot (point 1d) turns an overflow into
+   exactly this catchable double fault. Afterwards the CPU is still inside
+   the double-fault task: before resuming any thread, clear the NT flag and
+   put the task register and the TSS busy bits back as they were, or the
+   next iret switches tasks and the next double fault cannot be delivered.
+
+   Provide a `crash` shell command with a few flavours: null dereference,
+   divide by zero, stack smash (overwrite a return address so the thread
+   jumps into garbage), stack overflow (unbounded recursion into the guard
+   page), and scribble over the heap. The first four must raise real CPU
+   exceptions rather than tripping Zig's own safety checks first, since the
+   exception path is what they are there to show. A panic must never be
+   flushed to disk as the current world: stop snapshotting and flushing the
+   moment one is detected. A panic inside the snapshot, rewind or flush code
+   itself is not recoverable by rewinding; print it and halt rather than
+   pretend.
+
+
+What a finished Groundhog has
+-----------------------------
+In priority order. Each numbered milestone should be a working, committed
+system before the next begins. Milestones 1 to 5 are the project; 6 is where
+to spend whatever time and energy remain.
+
+1. Boots. `nix-shell --run ./run.sh` opens a QEMU window, shows a boot
+   banner, and gives a shell prompt that accepts keyboard input. All console
+   output is mirrored to COM1 and the shell also accepts input from COM1, so
+   the system is fully drivable headless. Timer and keyboard interrupts
+   work; exceptions print a readable register dump. The test harness (boot
+   headless, talk over the serial socket, sendkey and screendump through the
+   monitor, hard timeouts) exists from this milestone on.
+
+2. The world exists. Paging on, the world region mapped, a heap allocator
+   inside it, preemptive threads whose stacks and contexts live inside it,
+   the virtual screen buffer inside it, a kernel-owned status bar outside it.
+   Shell built-ins: help, ps, mem, clear, uptime (world time and wall-clock
+   time), and a way to start and stop the demo programs below.
+
+3. Undo. Shadows at about 10 Hz, the history ring, stopping time and
+   scrubbing back with key repeat, forward-step if you keep it, `undo
+   [seconds]`, the serial control channel, and the status bar fields. A
+   `history` command showing epochs, their age, and how many pages each one
+   changed. A `churn [pages]` program that rewrites that many world pages
+   with pseudo-random data every tick, so tests can fill and wrap the
+   journal in seconds rather than minutes.
+
+4. Persistence. Periodic crash-consistent flush, resume on boot, build-ID
+   check, `sync`, and a `forget` command (with confirmation) that wipes the
+   disk image and starts a fresh world. Boot should say which of the three
+   things happened: fresh world, resumed world (and how long it was away
+   according to the real-time clock), or discarded an incompatible world.
+   The kernel's own boot lines go to serial and the status bar. A resumed
+   world's screen is exactly as it was left, so anything said inside it
+   must happen as an event in the world: the kernel hands the world a
+   "you were away for N seconds" notice, the way it hands it a keystroke,
+   and the shell or foreground program decides how to show it.
+
+5. Panic rewind and `crash`, as described above.
+
+6. Things worth undoing, and personality:
+   - `count`: a background thread that increments a number on screen forever.
+     The simplest proof that a running computation rewinds and survives
+     power loss.
+   - A small notepad: type text, there is no save command and never will be,
+     it is simply still there after a reboot.
+   - Snake or a similar small real-time game, which with the rewind key
+     gains a free "take that back" button.
+   - A sense of humour that suits the name. A fresh boot and a resumed boot
+     should greet you differently; calling snapshots "shadows" is already in
+     the design. Keep it light and do not let jokes get in the way of
+     readable diagnostics.
+   - Optional stretches, only if everything above is solid: persistent undo
+     history across reboots; a bootable ISO (GRUB via nix) so it can be run
+     in VirtualBox or virt-manager; a `diff` command showing which world
+     pages differ between two epochs; a visual timeline while scrubbing.
+
+
+How to know it works
+--------------------
+You cannot see the QEMU window, so build the testing path first and use it
+constantly. This is not optional polish: undo and persistence are exactly the
+kind of features that appear to work and are subtly wrong.
+
+- Run QEMU headless (`-display none`) with COM1 on a unix socket and the
+  QEMU monitor on another socket. Drive the shell and the kernel control
+  channel over serial from a Python script. Because the serial path bypasses
+  the PS/2 driver and the hotkeys, also exercise real key input through the
+  monitor's `sendkey`, including a held key, and check what is actually on
+  the VGA screen with the monitor's `screendump` at least once per
+  milestone: convert the dump to PNG and look at it. In particular, confirm
+  by eye that the status bar is right and that the screen after a rewind
+  matches the world.
+- Deterministic checks beat eyeballing. The control channel's checksum,
+  status and screen-dump commands exist for this; add more if a test needs
+  them (a named counter's value, for instance).
+- Serial only carries what is printed after you connect. A resumed or
+  rewound world does not print its prompt again, so a harness that waits
+  for a prompt will hang: after a resume or rewind, detect readiness from
+  the kernel's boot line and the status command, and read the screen with
+  the screen-dump command.
+- Tests I expect to exist in `tests/` and to pass, runnable with one command
+  inside nix-shell, each using its own temporary disk image:
+  1. Boot: reaches the prompt, `help` responds.
+  2. Rewind exactness: record the checksum of the world at an epoch, let the
+     system run with `count`, `churn` and other activity for a while, rewind
+     to that epoch, and confirm the checksum matches exactly, both against
+     the value the test recorded and against the one the kernel stored for
+     that epoch. Repeat across several distances, including to the oldest
+     epoch still in the ring (where only the kernel's stored value is
+     available) and after the ring has wrapped. If forward is kept: step
+     back several epochs and forward again to the starting point, and
+     confirm the checksum at every epoch visited matches what it was the
+     first time.
+  3. Mid-computation rewind: `count` reaches some value, rewind, the value
+     is lower and then resumes counting upward from there.
+  4. Hotkeys: with `count` running, hold the back key through `sendkey`;
+     the epoch goes down by several, time is reported as stopped and the
+     counter stays put; resume, and it counts up again from the lower value.
+  5. Persistence: start `count`, type a half-finished command at the prompt,
+     SIGKILL QEMU, boot again: the counter continues from near where it was
+     and the half-typed command is still on the line.
+  6. Kill torture: after one successful sync, at least 30 rounds of boot,
+     generate activity, SIGKILL at a random moment (including immediately
+     after boot and during flushes), boot again. Every boot must resume a
+     valid world, never a fresh one, never a panic, never a hang; the flush
+     sequence number must never go down, and the counter must never be
+     further behind than a couple of flush intervals.
+  7. Build-ID mismatch: boot a disk written by a build with a different
+     salt; it must report the mismatch and start fresh.
+  8. Panic rewind: each `crash` flavour leads to the rewind offer; accepting
+     it returns to a working shell. Run the stack overflow twice in one
+     boot, to prove the double-fault path survives being used. The crash is
+     not what gets persisted: sync, crash, kill while the offer is on
+     screen, boot again, and a working shell comes back. If that boot lands
+     on the offer again because the fatal command was already queued when
+     the last flush happened, accepting it must still reach a working shell
+     through the older slot or a fresh world.
+  9. No stray state: the mutable-globals allowlist check from point 1a.
+- Use KVM (`-accel kvm`) for speed in normal runs, but run the test suite at
+  least once under plain TCG as well: timing differs and it flushes out
+  races. Give every QEMU invocation in tests a hard timeout so a hang fails
+  instead of stalling the session, and make sure a failed test still kills
+  its own QEMU. Only ever kill QEMU processes the harness started itself, by
+  PID; I may have other VMs running.
+- If a test is flaky, treat that as a real bug in the kernel until proven
+  otherwise. Interrupts arriving during snapshot or rewind, and state that
+  should be in the world but is not, are the usual causes.
+
+
+What to leave me with
+---------------------
+- `README.md`: what Groundhog is, how to run it (one command), the keys and
+  commands, a short tour to try (the five-minute demo: start count, play
+  snake, scrub backwards and forwards, kill the VM, boot it again, crash it
+  on purpose and rewind), how the world, shadows, journal and disk format
+  work, the design decisions you made and why, and an honest list of
+  limitations and anything that does not work or was cut.
+- `shell.nix`, a run script, the test suite, and a clean git history with one
+  or more commits per milestone.
+- A final message to me covering: what works, test results under KVM and
+  under TCG including the kill-torture count, how long the world pauses for
+  a typical flush, anything that fell short, and the exact command to boot
+  it and see it for myself. If something is flaky or unfinished, say so
+  plainly rather than rounding up.
+
+
+Out of scope, so do not spend time on it
+----------------------------------------
+User mode and memory protection between programs, a filesystem, loading
+programs from disk, networking, SMP, USB, graphics modes, sound, ACPI,
+real-hardware support, any architecture other than the one you pick,
+security of any kind.
