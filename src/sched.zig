@@ -21,6 +21,8 @@ const input = @import("input.zig");
 const statusbar = @import("statusbar.zig");
 const history = @import("history.zig");
 const timeline = @import("timeline.zig");
+const disk = @import("disk.zig");
+const main = @import("main.zig");
 const root = @import("world/root.zig");
 const thread = @import("world/thread.zig");
 const sys = @import("world/sys.zig");
@@ -84,7 +86,11 @@ fn onTimer() void {
         // Every thread's context is saved in the world at this point, and
         // we are on the kernel stack with interrupts off: a moment that
         // can become an epoch.
-        if (r.ticks % timeline.SHADOW_TICKS == 0) history.snapshot();
+        disk.tick();
+        if (r.ticks % timeline.SHADOW_TICKS == 0) {
+            history.snapshot();
+            disk.afterSnapshot();
+        }
     }
     if (kticks % 2 == 0) repaint();
     if (kticks % 10 == 0) statusbar.draw();
@@ -98,6 +104,10 @@ pub fn refresh() void {
 
 /// Time has just been stopped at the present.
 pub fn onStop() void {
+    // Flushed once on stopping, so the disk holds the present, and not
+    // again until time runs on: killing the VM while scrubbing must not
+    // make the scrubbed-to moment permanent.
+    disk.onStop();
     refresh();
 }
 
@@ -133,6 +143,24 @@ fn syscall() void {
         // The world is replaced underneath us: nothing of `t` or `f` may
         // be touched afterwards.
         sys.UNDO => timeline.undo(arg),
+        sys.SYNC => {
+            // A world resumed from this very flush wakes up inside this
+            // call: the saved frame must already hold "it worked".
+            f[FRAME_EAX] = 0;
+            history.snapshot();
+            const res = disk.sync();
+            if (res != .ok) f[FRAME_EAX] = @backingInt(res);
+        },
+        sys.FORGET => {
+            main.freshWorld();
+            history.gen += 1;
+            if (disk.forget()) {
+                timeline.setNote("forgotten: a fresh world is on disk", .{});
+            } else {
+                timeline.setNote("forgotten (but not written to disk)", .{});
+            }
+            refresh();
+        },
         else => f[FRAME_EAX] = 0xFFFF_FFFF,
     }
 }

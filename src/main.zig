@@ -15,6 +15,9 @@ const paging = @import("paging.zig");
 const layout = @import("layout.zig");
 const sched = @import("sched.zig");
 const history = @import("history.zig");
+const disk = @import("disk.zig");
+const timeline = @import("timeline.zig");
+const root = @import("world/root.zig");
 const statusbar = @import("statusbar.zig");
 const kpanic = @import("panic.zig");
 const fmt = @import("fmt.zig");
@@ -84,8 +87,33 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
     klog("paging on: world {x:0>8} (phys {x:0>8}), shadow phys {x:0>8}, journal phys {x:0>8} ({d} MiB)", .{
         layout.WORLD_BASE, paging.world_phys, paging.shadow_phys, paging.journal_phys, paging.journal_bytes >> 20,
     });
-    freshWorld();
-    klog("fresh world created", .{});
-    statusbar.draw();
+    const b = disk.boot();
+    const id = disk.buildId();
+    klog("build id {x:0>2}{x:0>2}{x:0>2}{x:0>2}..., layout {d}, journal {d} MiB, disk {s}", .{
+        id[0], id[1], id[2], id[3], layout.LAYOUT_VERSION, layout.JOURNAL_MB, if (b.kind != .fresh or disk.hold() != .nodisk) "present" else "absent",
+    });
+    switch (b.kind) {
+        .resumed => {
+            // The world's screen is exactly as it was left; anything said
+            // inside it must happen as an event in the world.
+            root.pushInput(root.Event.AWAY | @min(b.away, 0x00FF_FFFF));
+            klog("boot: resumed world from slot {d} (flush #{d}); it was away for {d} s", .{ b.slot, b.seq, b.away });
+            timeline.setNote("resumed flush #{d}, away {d}s", .{ b.seq, b.away });
+        },
+        .fresh => {
+            freshWorld();
+            klog("boot: fresh world (no saved world on disk)", .{});
+            timeline.setNote("fresh world", .{});
+        },
+        .set_aside => {
+            freshWorld();
+            if (b.mismatch) {
+                klog("boot: set aside an incompatible world (build ID or layout mismatch). Fresh world, NOT persisted; the old world stays on disk until 'forget'", .{});
+            } else {
+                klog("boot: set aside the saved world as asked (fresh). Fresh world, NOT persisted; the saved world stays on disk until 'forget'", .{});
+            }
+        },
+    }
+    sched.refresh();
     sched.exit();
 }

@@ -92,6 +92,89 @@ def world_sum(data):
     return total
 
 
+# ---- the disk format, parsed independently of the kernel ----
+
+DISK_SLOTS = 2
+HEADER_SECTORS = 48
+SLOT_SECTORS = HEADER_SECTORS + WORLD_PAGES * 8
+HEADER_SIZE = 56 + WORLD_PAGES * 4 + WORLD_PAGES
+FLAG_HOLE, FLAG_ZERO, FLAG_DATA = 0, 1, 2
+
+
+def parse_slot(image, slot):
+    """Check one slot of a raw disk image. Returns a dict with: intact
+    (header magic and checksum good), valid (intact and every page matches
+    its checksum), seq, rtc, ticks, build_id, bad_pages."""
+    import struct
+    import zlib
+    base = slot * SLOT_SECTORS * 512
+    raw = image[base:base + HEADER_SIZE]
+    info = {"slot": slot, "intact": False, "valid": False, "seq": 0, "bad_pages": []}
+    if len(raw) < HEADER_SIZE or raw[:8] != b"GROUNDHG":
+        return info
+    fmt_version, layout_version = struct.unpack_from("<II", raw, 8)
+    build_id = raw[16:36]
+    seq, rtc, ticks, pages, hcrc = struct.unpack_from("<IIIII", raw, 36)
+    zeroed = raw[:52] + b"\0\0\0\0" + raw[56:]
+    if zlib.crc32(zeroed) != hcrc:
+        return info
+    info.update(intact=True, seq=seq, rtc=rtc, ticks=ticks, build_id=build_id.hex(),
+                format=fmt_version, layout=layout_version, pages=pages)
+    if pages != WORLD_PAGES:
+        return info
+    crcs = struct.unpack_from("<%dI" % WORLD_PAGES, raw, 56)
+    flags = raw[56 + WORLD_PAGES * 4:56 + WORLD_PAGES * 5]
+    data_base = base + HEADER_SECTORS * 512
+    bad = []
+    counts = {FLAG_HOLE: 0, FLAG_ZERO: 0, FLAG_DATA: 0}
+    for p in range(WORLD_PAGES):
+        f = flags[p]
+        if f not in counts:
+            bad.append(p)
+            continue
+        counts[f] += 1
+        if (f == FLAG_HOLE) != is_hole(p):
+            bad.append(p)
+        elif f == FLAG_DATA:
+            page = image[data_base + p * PAGE:data_base + (p + 1) * PAGE]
+            if len(page) != PAGE or zlib.crc32(page) != crcs[p]:
+                bad.append(p)
+    info.update(bad_pages=bad, valid=not bad, data_pages=counts[FLAG_DATA], zero_pages=counts[FLAG_ZERO])
+    return info
+
+
+def parse_image(path):
+    """Verify a raw disk image without booting anything. Returns the two
+    slot dicts plus 'newest': the newest fully valid slot, or None."""
+    with open(path, "rb") as f:
+        image = f.read()
+    slots = [parse_slot(image, s) for s in range(DISK_SLOTS)]
+    valid = [s for s in slots if s["valid"]]
+    newest = max(valid, key=lambda s: s["seq"]) if valid else None
+    return {"slots": slots, "newest": newest,
+            "max_seq": max([s["seq"] for s in slots if s["intact"]] or [0])}
+
+
+def file_hash(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class TempDir:
+    """A directory under .tmp/ for disk images shared by several boots."""
+
+    def __enter__(self):
+        self.path = make_tmpdir()
+        return self.path
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.path, ignore_errors=True)
+
+
 class Timeout(Exception):
     pass
 
@@ -291,7 +374,37 @@ class VM:
             return parse_reply(m.group(1).decode(), m.group(2).decode())
 
     def status(self):
-        return self.ctl("s", reply="status|error")
+        """Kernel status: the '@@status' and '@@disk' lines merged."""
+        start = self.mark()
+        self.send(CTL + b"s")
+        m = self.wait_for(rb"@@status\b([^\r\n]*)\r?\n@@disk\b([^\r\n]*)\r?\n", 20, start=start)
+        d = parse_reply("status", m.group(1).decode())
+        d.update(parse_reply("status", m.group(2).decode()))
+        return d
+
+    def wait_boot(self, timeout=60):
+        """Wait for the kernel's boot line. Returns ('fresh'|'resumed'|
+        'set aside', line). A resumed world prints no prompt, so this (and
+        the status command) is how readiness is detected."""
+        m = self.wait_for(rb"\[kernel\] boot: (fresh|resumed|set aside)([^\r\n]*)\r?\n", timeout, start=0)
+        kind = m.group(1).decode()
+        line = m.group(0).decode()
+        self.boot_seq = None
+        self.boot_away = None
+        mm = re.search(r"flush #(\d+)\); it was away for (\d+) s", line)
+        if mm:
+            self.boot_seq = int(mm.group(1))
+            self.boot_away = int(mm.group(2))
+        self.status()
+        return kind, line
+
+    def flush(self):
+        return self.ctl("w", reply="flush|error", timeout=60)
+
+    def assert_no_panic(self):
+        t = self.text()
+        if "PANIC" in t or "EXCEPTION" in t or "Something went wrong" in t:
+            raise AssertionError("kernel panicked: %r" % t[-800:])
 
     def screen(self):
         """The screen as the kernel sees it: 25 strings."""
@@ -350,6 +463,22 @@ class VM:
                 raise Timeout("timeline generation never reached %d" % gen)
             time.sleep(0.03)
 
+    def wait_screen(self, predicate, timeout=10):
+        """Poll the screen until predicate(rows) is true; returns the rows."""
+        deadline = time.time() + timeout * slow()
+        while True:
+            rows = self.screen()
+            if predicate(rows):
+                return rows
+            if time.time() > deadline:
+                raise Timeout("screen never matched; rows: %r" % [r for r in rows if r.strip()])
+            time.sleep(0.1)
+
+    def last_line(self):
+        rows = self.screen()
+        lines = [r for r in rows[1:24] if r.strip()]
+        return lines[-1] if lines else ""
+
     def counters(self):
         return self.ctl("n", reply="count")
 
@@ -358,7 +487,7 @@ class VM:
 
     def wait_prompt(self, timeout=20):
         """Wait for a fresh world's first prompt."""
-        self.wait_for(rb"\n> $", timeout)
+        self.wait_for(rb"F9 rewinds time\..*?\n> ", timeout, start=0)
 
     # ---- monitor ----
 

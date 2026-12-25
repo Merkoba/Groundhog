@@ -30,6 +30,21 @@ pub inline fn inw(port: u16) u16 {
     );
 }
 
+pub inline fn outl(port: u16, val: u32) void {
+    asm volatile ("outl %[val], %[port]"
+        :
+        : [val] "{eax}" (val),
+          [port] "{dx}" (port),
+    );
+}
+
+pub inline fn inl(port: u16) u32 {
+    return asm volatile ("inl %[port], %[ret]"
+        : [ret] "={eax}" (-> u32),
+        : [port] "{dx}" (port),
+    );
+}
+
 /// Read `count` 16-bit words from a port into `buf`.
 pub inline fn insw(port: u16, buf: [*]u8, count: usize) void {
     asm volatile ("pushl %%edi; pushl %%ecx; cld; rep insw; popl %%ecx; popl %%edi"

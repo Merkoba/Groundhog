@@ -20,7 +20,11 @@ fn sh() *root.Shell {
 }
 
 fn prompt() void {
-    con.write("> ");
+    if (sh().confirm_forget) {
+        con.write("Forget this whole world, and the one on disk? Type 'yes': ");
+    } else {
+        con.write("> ");
+    }
 }
 
 fn banner() void {
@@ -184,6 +188,14 @@ fn eql(a: []const u8, b: []const u8) bool {
 
 fn execute(line: []const u8) void {
     var args: Args = .{ .rest = line };
+    if (sh().confirm_forget) {
+        sh().confirm_forget = false;
+        if (eql(std.mem.trim(u8, line, " "), "yes")) {
+            sys.forget(); // this world, shell included, ends here
+        }
+        con.write("Nothing was forgotten.\n");
+        return;
+    }
     const cmd = args.next() orelse return;
     remember(std.mem.trim(u8, line, " "));
     if (eql(cmd, "help")) {
@@ -222,6 +234,15 @@ fn execute(line: []const u8) void {
         // If this works, the shell that typed it never did.
         sys.undo(ds);
         con.write("undo: there is no history to go back to yet\n");
+    } else if (eql(cmd, "sync")) {
+        switch (sys.sync()) {
+            0 => con.write("The world is on disk.\n"),
+            2 => con.write("Not written: another world is being kept on disk. 'forget' replaces it.\n"),
+            3 => con.write("Not written: there is no disk.\n"),
+            else => con.write("Not written: the disk reported an error.\n"),
+        }
+    } else if (eql(cmd, "forget")) {
+        sh().confirm_forget = true;
     } else if (eql(cmd, "history")) {
         historyCmd(args.number() orelse 10);
     } else if (eql(cmd, "crash")) {
@@ -246,6 +267,8 @@ fn help() void {
         \\  stop NAME         stop count, spin or churn
         \\  history [N]       the last N epochs: age and pages changed
         \\  undo [SECONDS]    rewind the whole machine (default 5 s); no redo
+        \\  sync              write the world to disk now (it is saved every 2 s anyway)
+        \\  forget            start a fresh world and make it the one on disk
         \\Time travel (kernel hotkeys; they work whatever the world is doing):
         \\  F9 / F10          stop time and step back / step forward one shadow
         \\  Shift+F9 / F10    the same, a second at a time; hold a key to scrub

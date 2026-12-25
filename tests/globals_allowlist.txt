@@ -72,3 +72,39 @@ timeline.stopped
 timeline.note_buf       # status bar message ("rewound 10.0 s")
 timeline.note_len
 timeline.note_until
+
+# -- disk: persistence bookkeeping and the ATA driver --
+ata.present
+ata.sectors
+ata.cache_flushes       # CACHE FLUSH commands issued (reported in status)
+ata.sectors_written
+disk.hdr_buf            # one slot header being read or written
+disk.slots              # what boot found in each slot
+disk.cur_slot           # slot this world was last loaded from / written to
+disk.next_seq
+disk.blocked            # an incompatible world is being kept
+disk.probation
+disk.epochs_since_flush
+disk.boot_kind
+disk.away_secs
+disk.critical           # set while a slot is being written
+disk.last_seq
+disk.last_ok
+disk.last_ms
+disk.last_pages
+disk.last_full_ms
+disk.last_full_pages
+disk.last_incr_ms
+disk.max_incr_ms
+disk.flushes
+disk.tsc_per_ms
+ata.bm_base             # bus-master DMA register base
+ata.prdt                # DMA region descriptors for one transfer
+disk.stage              # asynchronous flush state machine
+disk.pend_target
+disk.pend_full
+disk.pend_pages
+disk.pend_pause_tsc
+disk.pend_start_tsc
+disk.last_total_ms
+disk.last_ticks         # world tick of the last completed flush's image

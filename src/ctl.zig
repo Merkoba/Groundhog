@@ -13,6 +13,8 @@ const timeline = @import("timeline.zig");
 const paging = @import("paging.zig");
 const layout = @import("layout.zig");
 const kbd = @import("kbd.zig");
+const disk = @import("disk.zig");
+const ata = @import("ata.zig");
 const root = @import("world/root.zig");
 
 pub const ESCAPE: u8 = 0x02;
@@ -23,7 +25,7 @@ var pending: u8 = 0;
 var number: u32 = 0;
 
 pub fn reply(comptime f: []const u8, args: anytype) void {
-    var b: [320]u8 = undefined;
+    var b: [720]u8 = undefined;
     serial.freshLine();
     serial.write("@@");
     serial.write(fmt.buf(&b, f, args));
@@ -82,6 +84,7 @@ fn run(c: u8, n: u32) void {
             reply("resumed epoch={d} gen={d}", .{ history.epoch, history.gen });
         },
         'v' => verify(),
+        'w' => flushNow(),
         'd' => dumpScreen(),
         'n' => counters(),
         else => reply("error unknown command '{c}'", .{c}),
@@ -124,12 +127,34 @@ fn verify() void {
     });
 }
 
+/// Flush to disk now. Refused while time is stopped anywhere but the
+/// present: that would make the scrubbed-to moment permanent.
+fn flushNow() void {
+    if (timeline.stopped and history.epoch != history.top) {
+        return reply("error flush refused: time is stopped in the past", .{});
+    }
+    if (!timeline.stopped) history.snapshot();
+    const res = disk.sync();
+    reply("flush ok={d} result={s} seq={d} slot={d} pages={d} ms={d} epoch={d} flush_ticks={d}", .{
+        @intFromBool(res == .ok), @tagName(res), disk.last_seq, disk.cur_slot, disk.last_pages, disk.last_ms, history.epoch, disk.last_ticks,
+    });
+    sched.refresh();
+}
+
 fn status() void {
     reply("status epoch={d} gen={d} oldest={d} top={d} stopped={d} ticks={d} kticks={d} dirty={d} hist_ticks={d} slots_used={d} slots={d} world_phys=0x{x} world_pages={d}", .{
         history.epoch,       history.gen,   history.base,        history.top,
         @intFromBool(timeline.stopped), root.root().ticks, sched.kticks,
         history.last_dirty,  history.ticksBack(), history.slotsUsed(), history.SLOTS,
         paging.world_phys,   layout.WORLD_PAGES,
+    });
+    reply("disk flush_seq={d} flush_ticks={d} hold={s} slot={d} next_seq={d} probation={d} boot={s} away={d} flushes={d} cache_flushes={d} last_ok={d} pending={d} flush_ms={d} total_ms={d} flush_pages={d} full_ms={d} full_pages={d} incr_ms={d} incr_max_ms={d}", .{
+        disk.last_seq,       disk.last_ticks,
+        @tagName(disk.hold()), disk.cur_slot,       disk.next_seq,
+        disk.probation,      @tagName(disk.boot_kind), disk.away_secs,  disk.flushes,
+        ata.cache_flushes,   @intFromBool(disk.last_ok), @intFromBool(disk.pending()),
+        disk.last_ms,        disk.last_total_ms,    disk.last_pages,
+        disk.last_full_ms,   disk.last_full_pages,  disk.last_incr_ms,  disk.max_incr_ms,
     });
 }
 

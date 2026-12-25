@@ -12,7 +12,11 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
   with swap-based back/forward, per-page CRC32 + folded world checksum,
   time stop/scrub hotkeys with kernel key repeat, `undo`, `history`,
   control channel (s e r b B f F p c v d n), status bar.
-- Next: **M4** (persistence: two-slot crash-consistent flush, resume, build ID, forget).
+- **M4 done** (tag `m4`): two-slot crash-consistent disk image, async
+  periodic flush, probation, resume at boot with "away" notice, build-ID /
+  layout check with no-overwrite rule, `sync`, `forget`, `-append fresh|oldslot`,
+  kill-torture and build-ID tests, Python image verifier.
+- Next: **M5** (recoverable panics, `crash` flavours, double-fault task gate recovery).
 
 ## Architecture notes (decisions already made)
 - Memory: kernel identity-mapped at 1 MiB (text/rodata RO, page 0 absent);
@@ -70,7 +74,28 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - QEMU `sendkey K ms` queues press, delay, release, delay: the harness
   blocks 2x hold. Monitor file paths must be quoted (`pmemsave a n "path"`).
 
+## Persistence internals (disk.zig / ata.zig)
+- Disk: slot s at LBA s*32816 (48 header sectors + 4096 pages * 8). Header:
+  magic "GROUNDHG", format, layout, build_id[20], seq, rtc, world_ticks,
+  world_pages, header_crc (offset 52, CRC32 with field zeroed), page_crc[4096]
+  at 56, page_flag[4096] (0 hole, 1 zero, 2 data). Parsed by harness.parse_image.
+- Flush = begin() [paused: DMA-write stale non-zero pages from shadow, build
+  header, issue CACHE FLUSH] -> advance() per tick [when drive ready: write
+  header, issue CACHE FLUSH] -> commit. `disk.flush()` runs it synchronously.
+  `disk.abandon()` drops a pending one (for the panic path).
+- stale[slot][page]=false means that slot's data area holds the page as it
+  is in the shadow. Cleared as pages are written, set by history.refresh().
+- `cur_slot` = slot loaded from / last written; target = the other.
+- Writes use bus-master DMA (PIIX3 BAR4 via PCI config); PIO `rep outsw` is
+  one VM exit per word under KVM (~2 ms/sector measured), reads stay PIO.
+- Harness: after boot use `vm.wait_boot()` (boot line + status), not a prompt.
+  Torture bounds use (tick, count) samples vs `flush_ticks`; samples newer
+  than the resumed image are dropped each boot (abandoned future).
+
 ## Measured facts
+- World pause per flush under KVM: 1-3 ms (incremental and full, young
+  world, 56 pages); begin->durable ~20-40 ms (two host fsyncs, world runs).
+  Before DMA it was ~190 ms.
 - Idle shell dirties 1.1 pages/epoch; with `count` 3.0 pages/epoch
   (root, screen, count's stack) => 131072 slots / 30 pages/s = ~72 min.
 - QEMU passes the kernel path as the first word of the Multiboot cmdline.
