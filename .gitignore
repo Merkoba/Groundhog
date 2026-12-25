@@ -1,0 +1,9 @@
+zig-out/
+.zig-cache/
+zig-cache/
+.tmp/
+*.img
+*.ppm
+*.png
+*.log
+__pycache__/

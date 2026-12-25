@@ -1,0 +1,328 @@
+"""Test harness for Groundhog: boots the kernel headless in QEMU and talks to
+it over the serial socket (shell input, kernel control channel) and the QEMU
+monitor socket (sendkey, screendump, pmemsave).
+
+Standard library only (Pillow is used just to convert screendumps).
+Every VM has a hard timeout and is killed by PID, never by name.
+"""
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KERNEL = os.path.join(ROOT, "zig-out", "bin", "kernel.elf")
+TMP_ROOT = os.path.join(ROOT, ".tmp")
+DISK_SIZE = 64 * 1024 * 1024
+
+CTL = b"\x02"  # the control-channel escape byte
+
+
+def accel():
+    a = os.environ.get("GROUNDHOG_ACCEL", "")
+    if a:
+        return a
+    return "kvm" if os.access("/dev/kvm", os.W_OK) else "tcg"
+
+
+def slow():
+    """Timing multiplier: TCG is much slower than KVM."""
+    return 4 if accel() == "tcg" else 1
+
+
+def make_tmpdir():
+    os.makedirs(TMP_ROOT, exist_ok=True)
+    return tempfile.mkdtemp(prefix="t", dir=TMP_ROOT)
+
+
+def new_disk(directory, name="disk.img"):
+    path = os.path.join(directory, name)
+    with open(path, "wb") as f:
+        f.truncate(DISK_SIZE)
+    return path
+
+
+class Timeout(Exception):
+    pass
+
+
+class VM:
+    """One QEMU process. Use as a context manager so it is always killed."""
+
+    def __init__(self, disk=None, append="", kernel=KERNEL, timeout=180, tmpdir=None, mem=1024):
+        self.own_tmp = tmpdir is None
+        self.dir = tmpdir or make_tmpdir()
+        self.disk = disk
+        self.append = append
+        self.kernel = kernel
+        self.timeout = timeout * slow()
+        self.mem = mem
+        self.proc = None
+        self.ser = None
+        self.mon = None
+        self.buf = bytearray()
+        self.pos = 0
+        self.lock = threading.Condition()
+        self.reader = None
+        self.watchdog = None
+        self.timed_out = False
+
+    # ---- lifecycle ----
+
+    def start(self):
+        tag = "%d-%d" % (os.getpid(), id(self) & 0xFFFF)
+        self.ser_path = os.path.join(self.dir, "s%s" % tag)
+        self.mon_path = os.path.join(self.dir, "m%s" % tag)
+        cmd = [
+            "qemu-system-i386", "-machine", "pc", "-accel", accel(), "-m", str(self.mem),
+            "-kernel", self.kernel,
+            "-display", "none", "-no-reboot", "-S",
+            "-serial", "unix:%s,server=on,wait=off" % self.ser_path,
+            "-monitor", "unix:%s,server=on,wait=off" % self.mon_path,
+        ]
+        if self.disk:
+            cmd += ["-drive", "file=%s,format=raw,if=ide,index=0,media=disk" % self.disk]
+        if self.append:
+            cmd += ["-append", self.append]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE)
+        self.watchdog = threading.Timer(self.timeout, self._on_timeout)
+        self.watchdog.daemon = True
+        self.watchdog.start()
+        self.ser = self._connect(self.ser_path)
+        self.mon = self._connect(self.mon_path)
+        self.mon.settimeout(20 * slow())
+        self._mon_read_prompt()
+        self.reader = threading.Thread(target=self._read_serial, daemon=True)
+        self.reader.start()
+        self.monitor("cont")
+        return self
+
+    def _connect(self, path):
+        deadline = time.time() + 20
+        while True:
+            if self.proc.poll() is not None:
+                raise RuntimeError("qemu exited early: %s" % self.proc.stderr.read().decode(errors="replace"))
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(path)
+                return s
+            except OSError:
+                s.close()
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.02)
+
+    def _on_timeout(self):
+        self.timed_out = True
+        self.kill()
+
+    def _read_serial(self):
+        while True:
+            try:
+                data = self.ser.recv(65536)
+            except OSError:
+                data = b""
+            with self.lock:
+                if not data:
+                    self.lock.notify_all()
+                    return
+                self.buf += data
+                self.lock.notify_all()
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def kill(self):
+        """SIGKILL our own QEMU (by PID) and reap it."""
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                os.kill(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        with self.lock:
+            self.lock.notify_all()
+
+    def close(self):
+        self.kill()
+        if self.watchdog:
+            self.watchdog.cancel()
+        for s in (self.ser, self.mon):
+            if s:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        if self.proc and self.proc.stderr:
+            self.proc.stderr.close()
+        if self.own_tmp:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        else:
+            for p in (self.ser_path, self.mon_path):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.close()
+
+    # ---- serial ----
+
+    def send(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        self.ser.sendall(data)
+
+    def text(self, start=0):
+        with self.lock:
+            return self.buf[start:].decode(errors="replace")
+
+    def mark(self):
+        """Position in the serial stream; later waits can start from here."""
+        with self.lock:
+            return len(self.buf)
+
+    def wait_for(self, pattern, timeout=10, start=None):
+        """Wait until regex `pattern` appears in serial output after `start`
+        (default: after the last match). Returns the match object."""
+        if isinstance(pattern, str):
+            pattern = pattern.encode()
+        rx = re.compile(pattern, re.S)
+        if start is None:
+            start = self.pos
+        deadline = time.time() + timeout * slow()
+        with self.lock:
+            while True:
+                m = rx.search(bytes(self.buf), start)
+                if m:
+                    self.pos = m.end()
+                    return m
+                if self.timed_out:
+                    raise Timeout("VM hard timeout while waiting for %r" % pattern)
+                if not self.alive():
+                    raise Timeout("QEMU died while waiting for %r; tail: %r" % (pattern, bytes(self.buf[-400:])))
+                left = deadline - time.time()
+                if left <= 0:
+                    raise Timeout("timed out waiting for %r; tail: %r" % (pattern, bytes(self.buf[-600:])))
+                self.lock.wait(min(left, 0.25))
+
+    def cmd(self, line, timeout=10):
+        """Type a shell command and wait for the next prompt. Returns the
+        output in between."""
+        start = self.mark()
+        self.pos = start
+        self.send(line + "\r")
+        self.wait_for(re.escape(line.encode()) + rb"\r?\n", timeout)
+        body_start = self.pos
+        m = self.wait_for(rb"\n> $|^> $", timeout, start=body_start)
+        return self.text(body_start)[: m.start() - body_start]
+
+    # ---- kernel control channel ----
+
+    def ctl(self, command, timeout=20, reply=None):
+        """Send ESC + command; wait for the '@@<word> ...' reply line and
+        return it parsed as a dict (word under key '_')."""
+        if isinstance(command, str):
+            command = command.encode()
+        start = self.mark()
+        self.send(CTL + command)
+        want = rb"@@(%s)\b([^\r\n]*)\r?\n" % (reply.encode() if reply else rb"\w+")
+        while True:
+            m = self.wait_for(want, timeout, start=start)
+            return parse_reply(m.group(1).decode(), m.group(2).decode())
+
+    def status(self):
+        return self.ctl("s", reply="status|error")
+
+    def screen(self):
+        """The screen as the kernel sees it: 25 strings."""
+        start = self.mark()
+        self.send(CTL + b"d")
+        m = self.wait_for(rb"@@screen begin\r?\n(.*?)@@screen end\r?\n", 20, start=start)
+        rows = []
+        for line in m.group(1).decode(errors="replace").splitlines():
+            if line.startswith("@@|"):
+                rows.append(line[3:])
+        return rows
+
+    # ---- monitor ----
+
+    def _mon_read_prompt(self):
+        data = b""
+        while not data.endswith(b"(qemu) "):
+            chunk = self.mon.recv(65536)
+            if not chunk:
+                raise RuntimeError("monitor closed")
+            data += chunk
+        return data
+
+    def monitor(self, command):
+        self.mon.sendall(command.encode() + b"\n")
+        out = self._mon_read_prompt().decode(errors="replace")
+        return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
+
+    def sendkey(self, key, hold_ms=None):
+        if hold_ms is None:
+            self.monitor("sendkey %s" % key)
+        else:
+            self.monitor("sendkey %s %d" % (key, hold_ms))
+
+    def type_keys(self, text):
+        """Type text through the emulated PS/2 keyboard."""
+        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", "=": "equal",
+                 ",": "comma", ";": "semicolon", "'": "apostrophe"}
+        for ch in text:
+            if ch in names:
+                k = names[ch]
+            elif ch.isupper():
+                k = "shift-" + ch.lower()
+            else:
+                k = ch
+            self.sendkey(k)
+            time.sleep(0.12 * (2 if accel() == "tcg" else 1))
+
+    def screendump(self, png_path):
+        """Dump the VGA screen to a PNG (returns the path)."""
+        from PIL import Image
+        ppm = png_path + ".ppm"
+        self.monitor("screendump %s" % ppm)
+        deadline = time.time() + 10
+        while not (os.path.exists(ppm) and os.path.getsize(ppm) > 0) and time.time() < deadline:
+            time.sleep(0.05)
+        Image.open(ppm).save(png_path)
+        os.unlink(ppm)
+        return png_path
+
+    def pmemsave(self, addr, size, path):
+        self.monitor("pmemsave 0x%x %d %s" % (addr, size, path))
+        deadline = time.time() + 20
+        while not (os.path.exists(path) and os.path.getsize(path) >= size) and time.time() < deadline:
+            time.sleep(0.05)
+        return path
+
+
+def parse_reply(word, rest):
+    d = {"_": word, "raw": rest.strip()}
+    for m in re.finditer(r"(\w+)=(\S+)", rest):
+        k, v = m.group(1), m.group(2)
+        if re.fullmatch(r"-?\d+", v):
+            d[k] = int(v)
+        elif re.fullmatch(r"0x[0-9a-fA-F]+", v):
+            d[k] = int(v, 16)
+        else:
+            d[k] = v
+    return d
