@@ -214,6 +214,23 @@ suggestions.
    full the oldest epochs fall off, and the status bar should show how far
    back you can go.
 
+   Do not make the journal or the shadow arrays in the kernel's .bss. A
+   Multiboot loader has to allocate and clear the whole of .bss before the
+   kernel runs (as far as I know QEMU's `-kernel` path builds the full
+   memory image on the host and copies it into the guest, which for half a
+   gigabyte is slow, and very slow under TCG; check rather than trust me).
+   Keep the image small and carve both regions out of free RAM at boot,
+   using the Multiboot memory map, then map them. Their sizes stay build
+   constants.
+
+   Epoch numbers are positions in history, not unique names: once time runs
+   on from an earlier epoch, the numbers after it are used again for a
+   different future. Keep a timeline generation counter in the kernel that
+   goes up every time a future is discarded (resume from the past, `undo`,
+   a panic rewind, loading a disk slot), and report it wherever an epoch
+   number is reported, so a test can tell that a pair it recorded earlier
+   no longer names the same moment.
+
    How far back that is matters to me more than anything else about the
    journal's size. An idle shell dirties a page or two per shadow and `count`
    a few more, so the horizon is roughly journal pages divided by pages
@@ -233,7 +250,22 @@ suggestions.
    keep current. Store that value in each epoch's journal record. After any
    rewind or forward step the kernel can then recompute the checksum from
    the restored bytes and compare it with what was recorded when that epoch
-   was made; a mismatch is a kernel assertion failure.
+   was made; a mismatch is a kernel assertion failure. Mix the page number
+   into each page's contribution, so that two pages with swapped contents
+   do not cancel out.
+
+   There are two ways to recompute, and they catch different bugs. The
+   cheap one re-checksums only the pages the step restored and folds them
+   into the cached per-page values; use it on the hotkey path, where a held
+   key steps many times a second. It is blind to the bug this design fears
+   most: a write that never set a Dirty bit is in neither the journal nor
+   the cached values, so both sides of the comparison agree and are both
+   wrong. The other way reads every mapped byte of the live world and
+   trusts no cached value. The control channel's "rewind to epoch N" must
+   use the full scan, and there should be a control command that runs the
+   full scan on demand (live world against the recorded value, and live
+   world against the shadow byte for byte) so tests can call it whenever
+   time is stopped.
 
    I am suggesting Dirty bits plus a shadow copy rather than write-protecting
    pages and copying on the write fault, because of a specific trap: with
@@ -305,6 +337,12 @@ suggestions.
      example by swapping each pre-image with the page it overwrites. If
      forward proves fiddly, drop it rather than ship it flaky, and say so in
      the README; stopping time while scrubbing stays either way.)
+     Check the "nothing writes to the world" rule mechanically: on every
+     back or forward step and again on resume, before touching anything,
+     assert that no world page has its Dirty bit set. While time is
+     stopped, bytes arriving on COM1 that are not control-channel commands
+     are dropped: they do not reach the world and they do not resume time.
+     Only the keyboard or the control channel's resume command does that.
      Implement key repeat in the kernel from make and break codes plus the
      timer, and ignore repeated make codes, rather than relying on the
      emulated keyboard's typematic repeat; then holding the key in the QEMU
@@ -317,8 +355,9 @@ suggestions.
    - A control channel on COM1, so the test suite can reach the same kernel
      controls without a keyboard. Reserve one escape byte that is never
      passed to the world; the byte after it selects a kernel command. It
-     needs at least: report status (epoch, oldest epoch available, time
-     stopped or running, last flush sequence number); report the current
+     needs at least: report status (epoch, timeline generation, oldest
+     epoch available, time stopped or running, last flush sequence number,
+     whether flushing is currently held back and why); report the current
      epoch together with the checksum of the world as of that epoch (the
      shadow), in one reply, so the pair cannot be split by a new shadow;
      rewind to epoch N, which leaves time stopped and replies with the
@@ -326,7 +365,9 @@ suggestions.
      checksum recorded when that epoch was made, so a test can inspect the
      restored world before anything runs; the same back, forward and resume
      steps as the hotkeys, through the same code path; dump the virtual
-     screen as text; flush to disk now. Replies go only to serial, never
+     screen as text; flush to disk now (refused with an error reply while
+     time is stopped anywhere but the present, since that would make the
+     scrubbed-to moment permanent). Replies go only to serial, never
      into the world,
      each on its own line with a fixed prefix so the harness can parse them.
 
@@ -355,7 +396,11 @@ suggestions.
    - Two slots on disk, each with a header carrying a sequence number, the
      real-time clock reading at the flush (for "how long was I away") and
      checksums, is one straightforward way. Always overwrite the slot that
-     is not the newest valid one, so one good image exists at every instant.
+     the running world was NOT most recently loaded from or written to, so
+     one good image of this world exists at every instant. (That is not
+     the same as "the slot that is not the newest valid one": after falling
+     back to the older slot, point 8, the newer slot holds the world you
+     just rejected, and it is the one to overwrite first.)
      Order matters: write the data, issue the ATA cache-flush command, write
      the header, flush again. Checksumming the whole world on every flush is
      too slow, especially under TCG: keep a checksum per page in the header
@@ -368,9 +413,19 @@ suggestions.
      change pages just as running does, and missing them leaves a slot that
      fails its checksum at the next boot. After boot, treat the slot you did
      not load from as entirely stale.
-   - That last rule, and a fresh world, mean one flush early in every boot
-     writes the whole world through PIO with the world paused, which will be
-     a visible hitch and a long one under TCG. A hitch there is acceptable,
+   - A resumed world is on probation. The slot it was not loaded from is
+     the only older image there is, and it is what point 8 falls back to if
+     the resumed world panics with no history behind it. So after a resume,
+     hold back periodic flushes (and the flush on stopping time) until the
+     world has run for ten seconds without a panic, and show in the status
+     bar that flushing is held. A kill during probation simply resumes the
+     same image again. An explicit `sync` or the control channel's flush
+     command ends probation at once, because I asked for it. A fresh world
+     has nothing to protect and flushes straight away.
+   - The stale-slot rule, and a fresh world, mean the first flush of every
+     boot writes the whole world through PIO with the world paused, which
+     will be a visible hitch and a long one under TCG. A hitch there is
+     acceptable,
      but keep it small: most of a young world is untouched heap, so record
      all-zero pages in the header (a flag or a known checksum) and do not
      write or read their sectors at all. Report the pause for this full
@@ -394,6 +449,19 @@ suggestions.
      build ID without changing behaviour, so the mismatch can be tested.
      This means every rebuild of the kernel forgets the world. That is an
      accepted limitation; state it in the README.
+     Forgetting must not mean destroying, though. After a mismatch the
+     fresh world runs unpersisted: nothing is written to the disk, the
+     status bar says an incompatible world is being kept and that `forget`
+     replaces it, and booting the matching kernel again later still finds
+     the old world intact. Only `forget` (with its confirmation) lets the
+     new world start overwriting the slots. A disk with no intact image at
+     all is different: there is nothing to keep, so flush freely.
+   - A way out that does not depend on the world. A Multiboot command-line
+     word (`-append fresh`, and `-append oldslot` to load the older valid
+     slot) makes the kernel skip the normal choice at boot, for the case
+     where a persisted world stops the machine on every boot before any
+     prompt can be offered. `fresh` follows the same no-overwrite rule as a
+     mismatch. Have the run script pass extra arguments through.
    - Raw disk image file created by the run script if it does not exist,
      attached as a legacy IDE drive with `format=raw`. The run script must
      never recreate or truncate an existing image, and the tests must use
@@ -406,21 +474,52 @@ suggestions.
    error, general protection) and kernel assertion failures should print
    what happened to serial and straight to VGA (not into the world's screen
    buffer, which is about to be rewound), and then offer:
-   "Something went wrong. Rewind to before it happened? [Y/n]".
-   Yes rewinds a couple of shadows, enough to be before the fault. If the
+   "Something went wrong. Rewind to before it happened? [y/n]".
+   Yes rewinds a couple of shadows, enough to be before the fault. No halts
+   the machine with nothing further flushed, so the disk still holds the
+   last good flush. If the
    same panic comes straight back, the damage is older than that (a heap
    scribble can sit for a while before anything trips over it), so each
    repeated offer should rewind further than the last. The escalation level
-   is kernel state; drop it back to the start once the world has run for
-   several seconds (say ten) without a panic, so an unrelated crash an hour
-   later starts small again. The prompt must poll
-   both the keyboard and COM1 for its answer, with interrupts off.
+   is kernel state; drop it back to the start once the world has run
+   without a panic for ten seconds or twice the distance of the last
+   rewind, whichever is longer, so an unrelated crash an hour later starts
+   small again, but a fault that takes eleven seconds to come round again
+   still escalates instead of looping at the same distance for ever.
+
+   Rewinding only cures a fault whose cause arrived from outside after the
+   point rewound to (a keystroke, a command). The world is deterministic,
+   so a bug inside a running program replays to the same fault from any
+   earlier moment, and escalation alone would walk all the way back and
+   throw the world away. So from the second consecutive offer onward, add
+   a third answer: rewind and stop the thread that faulted. The kernel
+   rewinds as usual and then, before resuming, removes that thread from
+   the world the way the shell's stop command would (run queue, tray slot,
+   focus back to the shell); if the thread is the shell itself, restart it
+   at its entry point on a clean stack instead. Offer starting a fresh
+   world as a last explicit answer as well, kept behind its own
+   confirmation, and subject to the no-overwrite rule in point 7.
+
+   The prompt must poll both the keyboard and COM1 for its answer, with
+   interrupts off, and it must not answer itself. At the moment of a panic
+   the Enter that launched the command is usually still on its way: its
+   release scancode, a typematic repeat if it is held, or the "\n" of a
+   "\r\n" sent by a test. So: drain both devices after drawing the prompt,
+   ignore break codes, and accept only an explicit letter; Enter alone
+   means nothing. Polling swallows break codes that the interrupt handler
+   would have seen, so reset the kernel's record of which keys are held
+   (and its key repeat) when the prompt is done, or a hotkey can be stuck
+   down afterwards.
 
    History does not survive a reboot, so a world can be flushed with the
    damage already in it (or with the fatal command already queued) and then
    panic straight after the next boot with nothing to rewind to. Do not let
    that brick the machine: when there is no history left, the offer becomes
    loading the older disk slot, and failing that, starting a fresh world.
+   Loading a slot at run time is a new timeline: empty the journal, load
+   world and shadow, mark the other slot entirely stale, and start a new
+   probation (point 7), which is what keeps the next flush from landing on
+   the slot just loaded.
 
    Make faults possible to catch in the first place: leave page 0 unmapped
    so a null dereference really faults, and map kernel code and read-only
@@ -450,9 +549,14 @@ suggestions.
    Provide a `crash` shell command with a few flavours: null dereference,
    divide by zero, stack smash (overwrite a return address so the thread
    jumps into garbage), stack overflow (unbounded recursion into the guard
-   page), and scribble over the heap. The first four must raise real CPU
-   exceptions rather than tripping Zig's own safety checks first, since the
-   exception path is what they are there to show. For the stack smash, the
+   page, with frames well under 4 KiB so that it lands on the guard page
+   instead of stepping over it into the next stack slot), scribble over the
+   heap, and a time bomb (a background thread that faults a fixed number of
+   world ticks after it starts, so that rewinding alone replays to the same
+   fault and only stopping the thread ends it). The first four and the
+   time bomb must raise real CPU exceptions rather than tripping Zig's own
+   safety checks first, since the exception path is what they are there to
+   show. For the stack smash, the
    garbage must be a fixed address that is guaranteed unmapped, so the jump
    faults on the first instruction fetch; in ring 0 a jump to an arbitrary
    mapped address could run real bytes as code and scribble on the shadow
@@ -463,6 +567,20 @@ suggestions.
    moment one is detected. A panic inside the snapshot, rewind or flush code
    itself is not recoverable by rewinding; print it and halt rather than
    pretend.
+
+   Decide "recoverable" by what the kernel was doing, not by which
+   function faulted. A damaged world will often make kernel code fault
+   while reading it: the entry stub looking up the current thread, the
+   scheduler walking a run queue, a service function following a pointer.
+   Those are world damage and a rewind fixes them. What cannot be rewound
+   is a fault while the kernel is part-way through changing the shadow,
+   the journal or the disk bookkeeping, so set a flag around exactly those
+   sections and halt only if it is set. It follows that the exception
+   entry and the panic code must not read the world at all (no current
+   thread lookup, no world screen buffer, no world heap), or a scribbled
+   root structure turns one fault into a recursive one. After a rewind
+   from a fault inside a service function, reset any driver state that
+   call may have left half-done.
 
 
 What a finished Groundhog has
@@ -483,7 +601,9 @@ to spend whatever time and energy remain.
    inside it, preemptive threads whose stacks and contexts live inside it,
    the virtual screen buffer inside it, a kernel-owned status bar outside it.
    Shell built-ins: help, ps, mem, clear, uptime (world time and wall-clock
-   time), and a way to start and stop the demo programs below.
+   time), and a way to start and stop the demo programs below. `count`
+   (described under milestone 6) is built here, not there: the undo and
+   persistence tests and the history measurement all depend on it.
 
    Decide the screen and focus model here, because every program depends on
    it. This is what I have in mind; improve on it if you see something
@@ -517,10 +637,14 @@ to spend whatever time and energy remain.
    journal in seconds rather than minutes.
 
 4. Persistence. Periodic crash-consistent flush, resume on boot, build-ID
-   check, `sync`, and a `forget` command (with confirmation) that wipes the
-   disk image and starts a fresh world. Boot should say which of the three
-   things happened: fresh world, resumed world (and how long it was away
-   according to the real-time clock), or discarded an incompatible world.
+   check, `sync`, and a `forget` command (with confirmation) that starts a
+   fresh world and makes it the one on disk. Do that without a window in
+   which the disk holds nothing: flush the fresh world with the next
+   sequence number first, and only then invalidate the other slot; a kill
+   in between boots one world or the other, whole. Boot should say which
+   of the three things happened: fresh world, resumed world (and how long
+   it was away according to the real-time clock), or set aside an
+   incompatible world.
    The kernel's own boot lines go to serial and the status bar. A resumed
    world's screen is exactly as it was left, so anything said inside it
    must happen as an event in the world: the kernel hands the world a
@@ -532,7 +656,8 @@ to spend whatever time and energy remain.
 6. Things worth undoing, and personality:
    - `count`: a background thread that increments a number on screen forever.
      The simplest proof that a running computation rewinds and survives
-     power loss.
+     power loss. (Already built in milestone 2; listed here because it
+     belongs to the tour.)
    - A small notepad: type text, there is no save command and never will be,
      it is simply still there after a reboot.
    - Snake or a similar small real-time game, which with the rewind key
@@ -541,10 +666,13 @@ to spend whatever time and energy remain.
      should greet you differently; calling snapshots "shadows" is already in
      the design. Keep it light and do not let jokes get in the way of
      readable diagnostics.
-   - Optional stretches, only if everything above is solid: persistent undo
-     history across reboots; a bootable ISO (GRUB via nix) so it can be run
-     in VirtualBox or virt-manager; a `diff` command showing which world
-     pages differ between two epochs; a visual timeline while scrubbing.
+   - Optional stretches, only if everything above is solid: a third disk
+     slot holding a "last known good" image that is rewritten only after
+     many minutes without a panic, as a fallback older than the two
+     rotating slots can ever be; persistent undo history across reboots;
+     a bootable ISO (GRUB via nix) so it can be run in VirtualBox or
+     virt-manager; a `diff` command showing which world pages differ
+     between two epochs; a visual timeline while scrubbing.
 
 
 How to know it works
@@ -565,6 +693,21 @@ kind of features that appear to work and are subtly wrong.
 - Deterministic checks beat eyeballing. The control channel's checksum,
   status and screen-dump commands exist for this; add more if a test needs
   them (a named counter's value, for instance).
+- Do not let the kernel be the only witness to its own correctness. Two
+  independent checks cost almost nothing. First, the monitor's `memsave`
+  writes guest memory to a host file: with time stopped, save the world
+  region, and compare the bytes of two visits to the same epoch directly
+  (delete the files afterwards; they are the size of the world). Second,
+  the disk format is yours, so have the Python harness parse the raw image
+  itself after a SIGKILL and verify headers, sequence numbers and every
+  page checksum without booting anything.
+- Know what SIGKILL does not test. Killing QEMU loses nothing it has
+  already handed to the host, so the order of data, cache flush and header
+  is never exercised: a kernel that skipped the cache-flush command would
+  pass every kill test. Get the ordering right by construction, check with
+  QEMU's tracing or a counter in the status reply that the flush commands
+  are really issued, and say in the README that this part is untested
+  against real power loss.
 - Serial only carries what is printed after you connect. A resumed or
   rewound world does not print its prompt again, so a harness that waits
   for a prompt will hang: after a resume or rewind, detect readiness from
@@ -577,9 +720,11 @@ kind of features that appear to work and are subtly wrong.
      system run with `count`, `churn` and other activity for a while, rewind
      to that epoch, and confirm the checksum matches exactly, both against
      the value the test recorded and against the one the kernel stored for
-     that epoch. Repeat across several distances, including to the oldest
-     epoch still in the ring (where only the kernel's stored value is
-     available) and after the ring has wrapped. If forward is kept: step
+     that epoch, using the full-scan checksum and a `memsave` comparison
+     for at least one of the rewinds. Repeat across several distances,
+     including to the oldest epoch still in the ring (where only the
+     kernel's stored value is available) and after the ring has wrapped.
+     If forward is kept: step
      back several epochs and forward again to the starting point, and
      confirm the checksum at every epoch visited matches what it was the
      first time.
@@ -596,9 +741,18 @@ kind of features that appear to work and are subtly wrong.
      after boot and during flushes), boot again. Every boot must resume a
      valid world, never a fresh one, never a panic, never a hang; the flush
      sequence number must never go down, and the counter must never be
-     further behind than a couple of flush intervals.
+     lower than it was at the last flush the harness saw complete before
+     the kill, nor more than a couple of flush intervals behind once
+     probation is over. Mix the rounds: some killed inside probation, some
+     after it has run out, some after a flush command ended it early. After
+     every kill, verify the raw image from Python before booting it.
   7. Build-ID mismatch: boot a disk written by a build with a different
-     salt; it must report the mismatch and start fresh.
+     salt; it must report the mismatch and start fresh, and after it has
+     run for several seconds the image file must be byte-for-byte
+     unchanged. Booting the original build again resumes the original
+     world. Then `forget` under the mismatched build, kill, and boot it
+     again: the fresh world is what resumes. Also boot a good image with
+     `-append fresh` and check the same no-overwrite behaviour.
   8. Panic rewind: each `crash` flavour leads to the rewind offer; accepting
      it returns to a working shell. Run the stack overflow twice in one
      boot, to prove the double-fault path survives being used. The crash is
@@ -606,7 +760,13 @@ kind of features that appear to work and are subtly wrong.
      screen, boot again, and a working shell comes back. If that boot lands
      on the offer again because the fatal command was already queued when
      the last flush happened, accepting it must still reach a working shell
-     through the older slot or a fresh world.
+     through the older slot or a fresh world. The prompt does not answer
+     itself: send the crash command with "\r\n" and a few stray bytes
+     behind it, and the offer must still be waiting. The time bomb comes
+     back after a plain rewind, the next offer includes stopping the
+     thread, and taking it leaves a working shell with everything else in
+     the world intact. Answering no halts, and the next boot resumes the
+     last flush from before the crash.
   9. No stray state: the mutable-globals allowlist check from point 1a.
 - Use KVM (`-accel kvm`) for speed in normal runs, but run the test suite at
   least once under plain TCG as well: timing differs and it flushes out
