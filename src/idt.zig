@@ -89,18 +89,30 @@ fn stubs() []const u8 {
 
 const irq_vectors = [_]u8{ 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F, VEC_SYSCALL };
 
-/// Milestone 1: interrupts run on the interrupted stack and return.
+/// One stub for the timer, the keyboard, COM1 and the software interrupt.
+/// The registers are pushed on the interrupted stack, which for a thread is
+/// inside the world, so the thread's context is saved in the world before
+/// anything else happens. Then the kernel stack takes over. `in_world`
+/// says whether a thread was interrupted or the kernel's own idle loop; in
+/// the second case the frame is simply abandoned.
 const irq_common_asm =
     \\irq_common:
     \\  pushal
     \\  cld
     \\  movl %esp, %eax
+    \\  movl 32(%esp), %edx
+    \\  movzbl in_world, %ecx
+    \\  movb $0, in_world
+    \\
+++ std.fmt.comptimePrint("  movl $kstack+{d}, %esp\n", .{KSTACK_SIZE - 16}) ++
+    \\  xorl %ebp, %ebp
+    \\  subl $4, %esp
+    \\  pushl %ecx
     \\  pushl %eax
+    \\  pushl %edx
     \\  call irqEntry
-    \\  addl $4, %esp
-    \\  popal
-    \\  addl $8, %esp
-    \\  iretl
+    \\1: hlt
+    \\  jmp 1b
     \\
 ;
 

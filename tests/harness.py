@@ -228,8 +228,8 @@ class VM:
         self.send(line + "\r")
         self.wait_for(re.escape(line.encode()) + rb"\r?\n", timeout)
         body_start = self.pos
-        m = self.wait_for(rb"\n> $|^> $", timeout, start=body_start)
-        return self.text(body_start)[: m.start() - body_start]
+        m = self.wait_for(rb"\n> $", timeout, start=body_start - 1)
+        return self.text(body_start)[: max(0, m.start() + 1 - body_start)]
 
     # ---- kernel control channel ----
 
@@ -252,12 +252,22 @@ class VM:
         """The screen as the kernel sees it: 25 strings."""
         start = self.mark()
         self.send(CTL + b"d")
-        m = self.wait_for(rb"@@screen begin\r?\n(.*?)@@screen end\r?\n", 20, start=start)
+        m = self.wait_for(rb"@@screen begin\r?\n(.*?)@@screen end[^\n]*\n", 20, start=start)
         rows = []
         for line in m.group(1).decode(errors="replace").splitlines():
             if line.startswith("@@|"):
                 rows.append(line[3:])
         return rows
+
+    def counters(self):
+        return self.ctl("n", reply="count")
+
+    def count(self):
+        return self.counters()["value"]
+
+    def wait_prompt(self, timeout=20):
+        """Wait for a fresh world's first prompt."""
+        self.wait_for(rb"\n> $", timeout)
 
     # ---- monitor ----
 

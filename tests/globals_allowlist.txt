@@ -1,0 +1,54 @@
+# Mutable globals allowed in the kernel image: genuine kernel state only.
+# Everything here is something that must NOT rewind with the world.
+# Nothing from src/world/ may ever appear (the test rejects "world.*").
+
+# -- CPU tables and stacks --
+gdt.gdt                 # the CPU writes Accessed/Busy bits here
+gdt.tss_main
+gdt.tss_df              # double-fault task state
+gdt.df_stack
+gdt.df_entry
+idt.idt
+idt.exc_regs            # registers at the last CPU exception
+exc_regs
+idt.panic_stack
+panic_stack
+idt.kstack              # the kernel's own stack
+kstack
+
+# -- paging (page tables are kernel state; mappings never change after boot) --
+paging.pd
+paging.ident_pt
+paging.world_pt         # only Accessed/Dirty bits change
+paging.world_phys
+paging.shadow_phys
+paging.journal_phys
+paging.journal_bytes
+
+# -- boot information --
+multiboot.ram_base
+multiboot.ram_end
+multiboot.cmdline_buf
+multiboot.cmdline_len
+
+# -- scheduler entry/exit --
+sched.in_world          # was a thread or the idle loop interrupted?
+in_world
+sched.kticks            # kernel time: timer interrupts since boot
+sched.last_resumed      # which thread the kernel resumed last (for panics)
+
+# -- hardware state: keyboard, serial, screen --
+kbd.down                # which keys are physically held
+kbd.e0_pending
+kbd.caps_lock
+kbd.repeat_code
+kbd.repeat_timer
+serial.column
+vga.glass               # what is on the physical screen right now
+vga.cursor_shown
+input.esc_state         # half-received ANSI escape sequence on COM1
+input.esc_age
+input.last_cr
+ctl.state               # control-channel parser
+ctl.pending
+ctl.number

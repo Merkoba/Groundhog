@@ -21,7 +21,7 @@ class Boot(unittest.TestCase):
             vm.wait_for(r"\n> $", 20)
             vm.type_keys("uptime\n")
             vm.wait_for(r"uptime\r?\n", 10)
-            vm.wait_for(r"up \d+", 10)
+            vm.wait_for(r"world time: \d+", 10)
 
     def test_exception_dump(self):
         """A CPU exception prints a readable register dump."""
