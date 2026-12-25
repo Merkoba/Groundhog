@@ -35,6 +35,10 @@ def shell_works(vm, word="alive"):
 
 class PanicRewind(unittest.TestCase):
     def crash_and_recover(self, vm, flavour, expect):
+        # Let a little history build up first: straight after a rewind to
+        # the oldest epoch there is nothing to rewind to, and a second
+        # panic in that instant is (rightly) not offered a plain rewind.
+        vm.wait_epochs(4)
         mark = vm.mark()
         gen = vm.status()["gen"]
         vm.send("crash %s\r" % flavour)

@@ -19,8 +19,10 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - **M5 done** (tag `m5`): recoverable panics (exceptions, double fault via
   task gate, kernel assertions), escalating rewind offer with stop-thread /
   older-slot / fresh-world answers, `crash` flavours, panic tests.
-  (Full TCG run of the M5 tests still to do together with M6.)
-- Next: **M6** (notepad, snake, humour, README, final TCG run, horizon measurement).
+- **M6 done** (tag `m6`): notepad, snake, greetings, README, app tests,
+  `tools/horizon.py`. Optional stretches (third slot, persistent history,
+  ISO, `diff`, visual timeline) NOT built; README says so.
+- Stopped at the M6 boundary with everything tested under KVM and TCG.
 
 ## Architecture notes (decisions already made)
 - Memory: kernel identity-mapped at 1 MiB (text/rodata RO, page 0 absent);
@@ -111,6 +113,13 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - After a rewind the shell may still have the fatal command typed on its
   line (not yet entered): tests rub it out with backspaces, never "\r".
 
+## Apps (src/world/notepad.zig, snake.zig)
+- Foreground programs: `thread.spawn` gives them focus; they set
+  `root.focus = SHELL_TID` and return on Esc; the shell sits in
+  `sys.waitFocus()` meanwhile, then clears rows 1..23.
+- Notepad text is a heap buffer owned by `cold.notepad` (survives Esc).
+  Snake's whole game state is on its thread stack.
+
 ## Measured facts
 - World pause per flush under KVM: 1-3 ms (incremental and full, young
   world, 56 pages); begin->durable ~20-40 ms (two host fsyncs, world runs).
@@ -121,4 +130,9 @@ Spec: `prompt.txt` (re-read the relevant section at the start of each milestone)
 - QEMU reports 1022 MiB usable above 1 MiB with `-m 1024`.
 
 ## Known broken
-- nothing yet
+- nothing known. Not built: optional stretches (see README limitations).
+
+## Final results (2026-12-25)
+- 44 tests pass under KVM and under TCG. Horizon: 32.0 min measured live
+  (oldest still epoch 0), 72.8 min projected, wrap verified on 32 MiB build
+  (273.0 s). Flush pause 1-3 ms.

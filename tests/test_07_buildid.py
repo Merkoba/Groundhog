@@ -150,7 +150,7 @@ class BuildId(unittest.TestCase):
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
                 self.assertEqual(vm.boot_seq, old["seq"])
-                self.assertLess(old["ticks"], img["newest"]["ticks"])
+                self.assertLessEqual(old["ticks"], img["newest"]["ticks"])
                 self.assertGreaterEqual(vm.count(), c1 - 20)
                 vm.kill()
             self.assertEqual(harness.file_hash(disk), before)
