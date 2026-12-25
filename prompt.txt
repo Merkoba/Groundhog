@@ -27,13 +27,23 @@ where everything described below really works than a larger one that is half
 wired up. If you run short of time or energy, stop at a milestone boundary
 with everything up to it working and tested, and tell me where you stopped.
 
+This is a long session and your context will be summarised along the way,
+which loses detail. This file is the specification: read the relevant
+sections again at the start of each milestone instead of relying on memory of
+them. Keep a short PROGRESS.md in the project root (committed) with the
+milestone you are on, what is done, what is known to be broken, and any
+decision or measured fact you would not want to rediscover (the Zig 0.17
+spellings that turned out to work, the memory map, the hotkeys). Update it at
+each commit.
+
 
 Where to work
 -------------
 The current working directory, /mnt/struct_1/code/groundhog, is the project
 root. It contains only this file (prompt.txt); leave it in place and commit
 it with the rest. Put everything here, not in a nested groundhog/ directory.
-Do not touch anything outside this directory. Run `git init` here and commit
+Do not touch anything outside this directory. It is already a git repository
+on branch main with prompt.txt committed; do not run `git init` again. Commit
 at each milestone so there is always a working state to fall back to. Do not
 add a remote or push. Add a .gitignore for build output, caches and disk
 images. The filesystem has plenty of room for this project but is 90% full,
@@ -79,12 +89,22 @@ Recommended platform (change it if you have a good reason)
   stacks make point 8 below easier).
 - Everything runs in ring 0. No user mode, no syscalls, no process isolation.
   "Programs" are kernel threads built into the image.
-- Single CPU. Do not bring up SMP. Give the VM a fixed amount of RAM
-  (256 MiB is plenty) and say so in the run script.
+- Single CPU. Do not bring up SMP. Give the VM a fixed amount of RAM and say
+  so in the run script. 1 GiB is a good figure: the kernel needs very little,
+  but the history journal is what decides how far back you can rewind (see
+  point 2), and the host has 62 GB.
 - Devices: VGA text mode (80x25), PS/2 keyboard, PIT timer, 8259 PIC, COM1
   serial, ATA PIO disk on the legacy IDE controller, CMOS real-time clock.
   All of these are simple polled or single-IRQ drivers on QEMU's default
   i386 machine.
+- Keyboard layout: US, from scancode set 1, with the scancode-to-character
+  table in one obvious place so that I can swap in another layout later. The
+  world only ever receives key presses, as characters plus a few named keys
+  (Enter, Backspace, Tab, Esc, the four arrows); it never sees releases and
+  never tracks which keys are held, since that would be stale after a rewind.
+  COM1 input must be able to deliver the same named keys (the usual ANSI
+  escape sequences for arrows are fine) so the tests can drive the notepad
+  and the game.
 - Things that commonly bite on this platform: the compiler emitting SSE
   instructions before SSE is enabled (simplest is to build with SSE, MMX and
   x87 turned off and soft float, so a thread context is just the integer
@@ -194,6 +214,19 @@ suggestions.
    full the oldest epochs fall off, and the status bar should show how far
    back you can go.
 
+   How far back that is matters to me more than anything else about the
+   journal's size. An idle shell dirties a page or two per shadow and `count`
+   a few more, so the horizon is roughly journal pages divided by pages
+   dirtied per second. Target: at least 30 minutes of history with `count`
+   running at an otherwise idle shell, which with 1 GiB of RAM means a
+   journal of around 512 MiB. Keep the constantly changing world data (tick
+   counter, run queue, saved contexts) packed onto as few pages as you can,
+   since every extra hot page costs history. Measure the real horizon and
+   report it. Make the journal size a build option, so the test that wraps
+   the ring can use a small journal instead of churning through 512 MiB
+   (that is a different build ID, which is fine for a test that starts from
+   a fresh world).
+
    Make the journal check itself. Keep a checksum per world page, updated
    whenever a page is copied into the shadow (persistence needs these
    anyway), and fold them into one whole-world checksum that is cheap to
@@ -258,7 +291,10 @@ suggestions.
      present again, all the way to the moment you stopped; a faster variant
      (for example with Shift) moves a second at a time. Any ordinary key, or
      a dedicated resume key, lets time run on from the epoch you are looking
-     at, and only then is the future you rewound past discarded. While time
+     at, and only then is the future you rewound past discarded. The key
+     that resumes time is swallowed by the kernel and not delivered to the
+     world, so resuming never types a stray character into the shell or
+     steers the snake. While time
      is stopped nothing at all writes to the world: no ticks, no queued
      input, no saved contexts. The disk is flushed once on stopping, so it
      holds the present, and not again until time runs on; killing the VM
@@ -298,6 +334,11 @@ suggestions.
    amount without stopping time; it is fine and expected that after it runs
    the shell is back at an earlier prompt with no memory of the command. The
    status bar should briefly say what just happened ("rewound 10.0 s").
+   Because time is not stopped, the future it rewinds past is gone at once
+   and there is no redo; that is accepted. Clamp the amount to the history
+   available and say so in the status bar when it was clamped, and have
+   `help` and the README point at the hotkeys as the way to rewind when you
+   might want to come back.
 
 7. Persistence. Periodically (every second or two, and on a `sync` command)
    write the world to the virtual disk so that a boot after any interruption
@@ -327,6 +368,13 @@ suggestions.
      change pages just as running does, and missing them leaves a slot that
      fails its checksum at the next boot. After boot, treat the slot you did
      not load from as entirely stale.
+   - That last rule, and a fresh world, mean one flush early in every boot
+     writes the whole world through PIO with the world paused, which will be
+     a visible hitch and a long one under TCG. A hitch there is acceptable,
+     but keep it small: most of a young world is untouched heap, so record
+     all-zero pages in the header (a flag or a known checksum) and do not
+     write or read their sectors at all. Report the pause for this full
+     flush separately from the typical incremental one.
    - Sequence numbers only go up: continue from the highest one found in
      any intact header at boot, even if that image failed its page checksums
      or was discarded as incompatible. Otherwise a fresh world starts again
@@ -362,7 +410,10 @@ suggestions.
    Yes rewinds a couple of shadows, enough to be before the fault. If the
    same panic comes straight back, the damage is older than that (a heap
    scribble can sit for a while before anything trips over it), so each
-   repeated offer should rewind further than the last. The prompt must poll
+   repeated offer should rewind further than the last. The escalation level
+   is kernel state; drop it back to the start once the world has run for
+   several seconds (say ten) without a panic, so an unrelated crash an hour
+   later starts small again. The prompt must poll
    both the keyboard and COM1 for its answer, with interrupts off.
 
    History does not survive a reboot, so a world can be flushed with the
@@ -401,7 +452,13 @@ suggestions.
    jumps into garbage), stack overflow (unbounded recursion into the guard
    page), and scribble over the heap. The first four must raise real CPU
    exceptions rather than tripping Zig's own safety checks first, since the
-   exception path is what they are there to show. A panic must never be
+   exception path is what they are there to show. For the stack smash, the
+   garbage must be a fixed address that is guaranteed unmapped, so the jump
+   faults on the first instruction fetch; in ring 0 a jump to an arbitrary
+   mapped address could run real bytes as code and scribble on the shadow
+   or the journal before anything faults. Likewise the heap scribble
+   flavour should go on to allocate or free, so the check words catch it
+   promptly rather than whenever the shell next happens to. A panic must never be
    flushed to disk as the current world: stop snapshotting and flushing the
    moment one is detected. A panic inside the snapshot, rewind or flush code
    itself is not recoverable by rewinding; print it and halt rather than
@@ -427,6 +484,29 @@ to spend whatever time and energy remain.
    the virtual screen buffer inside it, a kernel-owned status bar outside it.
    Shell built-ins: help, ps, mem, clear, uptime (world time and wall-clock
    time), and a way to start and stop the demo programs below.
+
+   Decide the screen and focus model here, because every program depends on
+   it. This is what I have in mind; improve on it if you see something
+   better, but keep it this simple:
+   - The 25 rows have three owners. Row 0 is a tray, part of the world,
+     where each background program has a fixed slot (for example
+     "count: 12345" at the left). Rows 1 to 23 belong to whichever program
+     is in the foreground. Row 24 is the kernel's status bar, outside the
+     world. Scrolling and `clear` affect rows 1 to 23 only.
+   - Exactly one thread has keyboard focus, recorded in the world. Input
+     from the keyboard and from COM1 goes to that thread's queue and to
+     nobody else. The shell has focus by default.
+   - Background programs (`count`, `churn`) never take focus, never read
+     input, and draw only in their tray slot. They are started and stopped
+     from the shell, several can run at once, and they keep running while a
+     foreground program is up. Stopping one clears its slot.
+   - Foreground programs (the notepad, the game) take focus and rows 1 to 23
+     when started, and give both back when you press Esc; the shell then
+     clears its rows and prints a fresh prompt. One foreground program at a
+     time. Leaving is not quitting where that matters: the notepad's text
+     lives in the world and is there again the next time it is opened.
+   - The shell has basic line editing (Backspace at least) and wraps or
+     truncates over-long lines without drawing outside its rows.
 
 3. Undo. Shadows at about 10 Hz, the history ring, stopping time and
    scrubbing back with key repeat, forward-step if you keep it, `undo
@@ -551,7 +631,8 @@ What to leave me with
   or more commits per milestone.
 - A final message to me covering: what works, test results under KVM and
   under TCG including the kill-torture count, how long the world pauses for
-  a typical flush, anything that fell short, and the exact command to boot
+  a typical flush and for a full one, how many minutes of history you
+  measured with `count` running, anything that fell short, and the exact command to boot
   it and see it for myself. If something is flaky or unfinished, say so
   plainly rather than rounding up.
 
