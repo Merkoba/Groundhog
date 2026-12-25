@@ -98,7 +98,7 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
             // inside it must happen as an event in the world.
             root.pushInput(root.Event.AWAY | @min(b.away, 0x00FF_FFFF));
             klog("boot: resumed world from slot {d} (flush #{d}); it was away for {d} s", .{ b.slot, b.seq, b.away });
-            timeline.setNote("resumed flush #{d}, away {d}s", .{ b.seq, b.away });
+            timeline.setNote("resumed, away {d}s", .{b.away});
         },
         .fresh => {
             freshWorld();

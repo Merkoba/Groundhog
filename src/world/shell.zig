@@ -213,6 +213,8 @@ fn execute(line: []const u8) void {
         con.print("{s}\n", .{std.mem.trim(u8, args.rest, " ")});
     } else if (eql(cmd, "count") or eql(cmd, "spin")) {
         startBackground(programs.byName(cmd).?);
+    } else if (eql(cmd, "notepad") or eql(cmd, "snake")) {
+        startForeground(programs.byName(cmd).?);
     } else if (eql(cmd, "churn")) {
         const n = args.number() orelse 64;
         if (n < 1 or n > 2048) {
@@ -262,6 +264,8 @@ fn help() void {
         \\  uptime            world time and wall-clock time
         \\  clear             clear the screen
         \\  echo TEXT         say TEXT
+        \\  notepad           a notepad with no save command: the text is just still there
+        \\  snake             the game; F9 is a free "take that back" button
         \\  count             start the counter (tray, top row)
         \\  spin              start a tight loop that never yields
         \\  churn [PAGES]     rewrite PAGES heap pages every tick (default 64)
@@ -315,6 +319,19 @@ fn historyCmd(n: u32) void {
     for (entries[0..got]) |e| {
         const age = now -% e.tick;
         con.print("{d: >8} {d: >6}.{d:0>2} {d: >6}\n", .{ e.epoch, age / 100, age % 100, e.pages });
+    }
+}
+
+/// Hand rows 1..23 and the keyboard to a foreground program, and wait
+/// until it gives them back (Esc). One foreground program at a time.
+fn startForeground(prog: u8) void {
+    if (thread.spawn(prog)) |_| {
+        sys.waitFocus();
+        con.showCursor(true);
+        con.clear();
+    } else |err| switch (err) {
+        error.AlreadyRunning => con.print("{s} is already running\n", .{programs.table[prog].name}),
+        else => con.write("no free thread slot\n"),
     }
 }
 

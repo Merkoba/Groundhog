@@ -3,6 +3,8 @@
 const shell = @import("shell.zig");
 const bg = @import("bg.zig");
 const crash = @import("crash.zig");
+const notepad = @import("notepad.zig");
+const snake = @import("snake.zig");
 
 pub const Kind = enum { shell, background, foreground };
 
@@ -20,6 +22,8 @@ pub const COUNT = 1;
 pub const SPIN = 2;
 pub const CHURN = 3;
 pub const BOMB = 4;
+pub const NOTEPAD = 5;
+pub const SNAKE = 6;
 
 pub const table = [_]Program{
     .{ .name = "shell", .kind = .shell, .run = shell.run },
@@ -27,6 +31,8 @@ pub const table = [_]Program{
     .{ .name = "spin", .kind = .background, .run = bg.spin },
     .{ .name = "churn", .kind = .background, .run = bg.churn, .on_kill = bg.churnCleanup },
     .{ .name = "bomb", .kind = .background, .run = crash.bomb },
+    .{ .name = "notepad", .kind = .foreground, .run = notepad.run },
+    .{ .name = "snake", .kind = .foreground, .run = snake.run },
 };
 
 pub fn byName(name: []const u8) ?u8 {
