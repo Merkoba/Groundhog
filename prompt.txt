@@ -44,8 +44,9 @@ root. It contains only this file (prompt.txt); leave it in place and commit
 it with the rest. Put everything here, not in a nested groundhog/ directory.
 Do not touch anything outside this directory. It is already a git repository
 on branch main with prompt.txt committed; do not run `git init` again. Commit
-at each milestone so there is always a working state to fall back to. Do not
-add a remote or push. Add a .gitignore for build output, caches and disk
+at each milestone so there is always a working state to fall back to. Commit
+directly to main; do not create branches. Tag the commit that completes each
+milestone (m1, m2, ...). Do not add a remote or push. Add a .gitignore for build output, caches and disk
 images. The filesystem has plenty of room for this project but is 90% full,
 so do not leave large artefacts (many disk images, screendumps, logs) lying
 around after tests.
