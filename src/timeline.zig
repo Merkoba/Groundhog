@@ -1,6 +1,7 @@
 //! The controls of time: stopping, scrubbing, resuming, undo. These belong
 //! to the kernel because a program cannot be trusted to offer its own undo,
 //! and after a rewind the shell is back in whatever state it was in.
+
 const history = @import("history.zig");
 const kbd = @import("kbd.zig");
 const sched = @import("sched.zig");
@@ -13,8 +14,8 @@ pub var stopped: bool = false;
 
 /// Epochs per second (shadows are taken every SHADOW_TICKS timer ticks).
 pub const SHADOW_TICKS = 10;
-pub const FAST_STEP = 10;
 
+pub const FAST_STEP = 10;
 var note_buf: [56]u8 = undefined;
 var note_len: usize = 0;
 var note_until: u32 = 0;
@@ -54,11 +55,13 @@ pub fn step(delta: i32) void {
 pub fn @"resume"() void {
     if (!stopped) return;
     history.assertClean();
+
     if (history.epoch < history.top) {
         const lost = history.tickOf(history.top) -% history.tickOf(history.epoch);
         history.truncateFuture();
         setNote("resumed {d}.{d} s in the past", .{ lost / 100, (lost / 10) % 10 });
     }
+
     stopped = false;
     sched.onResume();
 }
@@ -69,10 +72,12 @@ pub fn hotkey(h: kbd.Hotkey) void {
             stop();
             step(-1);
         },
+
         .back_fast => {
             stop();
             step(-FAST_STEP);
         },
+
         .forward => step(1),
         .forward_fast => step(FAST_STEP),
         .stop => stop(),
@@ -92,10 +97,12 @@ pub fn undo(deciseconds: u32) void {
     history.moveTo(history.epoch - n);
     history.truncateFuture();
     const back = from_tick -% root.root().ticks;
+
     if (clamped) {
         setNote("rewound {d}.{d} s (clamped: all the history there is)", .{ back / 100, (back / 10) % 10 });
     } else {
         setNote("rewound {d}.{d} s", .{ back / 100, (back / 10) % 10 });
     }
+
     sched.refresh();
 }

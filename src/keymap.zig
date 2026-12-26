@@ -26,6 +26,7 @@ pub const Scan = struct {
     pub const f10 = 0x44;
     pub const f11 = 0x57;
     pub const f12 = 0x58;
+
     // After an 0xE0 prefix:
     pub const e0_up = 0x48;
     pub const e0_down = 0x50;
@@ -35,9 +36,11 @@ pub const Scan = struct {
 
 fn table(comptime rows: []const struct { u8, []const u8 }) [128]u8 {
     var t: [128]u8 = @splat(0);
+
     for (rows) |r| {
         for (r[1], 0..) |c, i| t[r[0] + i] = c;
     }
+
     return t;
 }
 

@@ -4,6 +4,7 @@
 //! take a number read decimal digits up to the next non-digit. Replies go
 //! only to serial, never into the world, each on its own line starting
 //! with "@@".
+
 const serial = @import("serial.zig");
 const vga = @import("vga.zig");
 const fmt = @import("fmt.zig");
@@ -17,9 +18,7 @@ const disk = @import("disk.zig");
 const ata = @import("ata.zig");
 const kpanic = @import("panic.zig");
 const root = @import("world/root.zig");
-
 pub const ESCAPE: u8 = 0x02;
-
 const State = enum { idle, command, number };
 var state: State = .idle;
 var pending: u8 = 0;
@@ -47,6 +46,7 @@ pub fn feed(b: u8) bool {
             state = .command;
             return true;
         },
+
         .command => {
             if (takesNumber(b)) {
                 pending = b;
@@ -56,13 +56,16 @@ pub fn feed(b: u8) bool {
                 state = .idle;
                 run(b, 0);
             }
+
             return true;
         },
+
         .number => {
             if (b >= '0' and b <= '9') {
                 number = number *% 10 +% (b - '0');
                 return true;
             }
+
             state = .idle;
             run(pending, number);
             return true; // the terminator is swallowed
@@ -84,11 +87,13 @@ fn run(c: u8, n: u32) void {
         'f' => stepCmd(.forward),
         'F' => stepCmd(.forward_fast),
         'p' => stepCmd(.stop),
+
         'c' => {
             if (!timeline.stopped) return reply("error not stopped", .{});
             timeline.@"resume"();
             reply("resumed epoch={d} gen={d}", .{ history.epoch, history.gen });
         },
+
         'v' => verify(),
         'w' => flushNow(),
         'd' => dumpScreen(),
@@ -101,6 +106,7 @@ fn run(c: u8, n: u32) void {
 fn stepCmd(h: kbd.Hotkey) void {
     if (!timeline.stopped and (h == .forward or h == .forward_fast)) return reply("error not stopped", .{});
     timeline.hotkey(h);
+
     reply("step epoch={d} gen={d} top={d} oldest={d} stopped={d} sum=0x{x:0>8}", .{
         history.epoch, history.gen, history.top, history.base, @intFromBool(timeline.stopped), history.world_sum,
     });
@@ -110,16 +116,20 @@ fn stepCmd(h: kbd.Hotkey) void {
 /// the full scan: every mapped byte of the live world is read again.
 fn rewindTo(n: u32) void {
     timeline.stop();
+
     if (n < history.base or n > history.top) {
         return reply("error epoch {d} out of range oldest={d} top={d} stopped=1", .{ n, history.base, history.top });
     }
+
     history.moveTo(n);
     sched.refresh();
     const scan = history.fullScan();
     const ok = scan.sum == scan.recorded and scan.shadow_equal;
+
     reply("rewind epoch={d} gen={d} sum=0x{x:0>8} recorded=0x{x:0>8} shadow_equal={d} ok={d}", .{
         history.epoch, history.gen, scan.sum, scan.recorded, @intFromBool(scan.shadow_equal), @intFromBool(ok),
     });
+
     if (!ok) @panic("full-scan checksum mismatch after rewind");
 }
 
@@ -128,6 +138,7 @@ fn rewindTo(n: u32) void {
 fn verify() void {
     if (!timeline.stopped) return reply("error verify needs time stopped", .{});
     const scan = history.fullScan();
+
     reply("verify epoch={d} gen={d} sum=0x{x:0>8} recorded=0x{x:0>8} cached=0x{x:0>8} shadow_equal={d} dirty={d}", .{
         history.epoch, history.gen, scan.sum, scan.recorded, scan.cached, @intFromBool(scan.shadow_equal), paging.countDirty(),
     });
@@ -139,11 +150,14 @@ fn flushNow() void {
     if (timeline.stopped and history.epoch != history.top) {
         return reply("error flush refused: time is stopped in the past", .{});
     }
+
     if (!timeline.stopped) history.snapshot();
     const res = disk.sync();
+
     reply("flush ok={d} result={s} seq={d} slot={d} pages={d} ms={d} epoch={d} flush_ticks={d}", .{
         @intFromBool(res == .ok), @tagName(res), disk.last_seq, disk.cur_slot, disk.last_pages, disk.last_ms, history.epoch, disk.last_ticks,
     });
+
     sched.refresh();
 }
 
@@ -154,7 +168,9 @@ fn status() void {
         history.last_dirty,  history.ticksBack(), history.slotsUsed(), history.SLOTS,
         paging.world_phys,   layout.WORLD_PAGES,
     });
+
     reply("panic level={d} recovered={d}", .{ kpanic.levelNow(), kpanic.recovered });
+
     reply("disk flush_seq={d} flush_ticks={d} hold={s} slot={d} next_seq={d} probation={d} boot={s} away={d} flushes={d} cache_flushes={d} last_ok={d} pending={d} flush_ms={d} total_ms={d} flush_pages={d} full_ms={d} full_pages={d} incr_ms={d} incr_max_ms={d}", .{
         disk.last_seq,       disk.last_ticks,
         @tagName(disk.hold()), disk.cur_slot,       disk.next_seq,
@@ -178,17 +194,21 @@ fn dumpScreen() void {
     serial.freshLine();
     serial.write("@@screen begin\n");
     var row: usize = 0;
+
     while (row < vga.ROWS) : (row += 1) {
         var line: [vga.COLS]u8 = undefined;
+
         for (&line, 0..) |*ch, col| {
             const c: u8 = if (row < root.ROWS) @truncate(s.cells[row * vga.COLS + col]) else vga.charAt(row, col);
             ch.* = if (c >= 0x20 and c < 0x7F) c else ' ';
         }
+
         var end: usize = vga.COLS;
         while (end > 0 and line[end - 1] == ' ') end -= 1;
         serial.write("@@|");
         serial.write(line[0..end]);
         serial.write("\n");
     }
+
     reply("screen end cursor={d},{d}", .{ s.row, s.col });
 }

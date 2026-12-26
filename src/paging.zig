@@ -3,20 +3,18 @@
 //! pages, because the hardware Dirty bits in those entries are how the
 //! kernel knows what changed; the shadow and the journal get their own
 //! separate large-page mappings.
+
 const x86 = @import("x86.zig");
 const layout = @import("layout.zig");
 const multiboot = @import("multiboot.zig");
 const gdt = @import("gdt.zig");
-
 const P: u32 = 1;
 const RW: u32 = 2;
 const ACCESSED: u32 = 0x20;
 pub const DIRTY: u32 = 0x40;
 const PS: u32 = 0x80;
-
 const BIG = 4 << 20;
 const IDENT_TABLES = 2; // identity map covers 0..8 MiB
-
 var pd: [1024]u32 align(4096) = @splat(0);
 var ident_pt: [IDENT_TABLES][1024]u32 align(4096) = @splat(@splat(0));
 var world_pt: [layout.WORLD_PAGES / 1024][1024]u32 align(4096) = @splat(@splat(0));
@@ -25,6 +23,7 @@ var world_pt: [layout.WORLD_PAGES / 1024][1024]u32 align(4096) = @splat(@splat(0
 pub var world_phys: u32 = 0;
 pub var shadow_phys: u32 = 0;
 pub var journal_phys: u32 = 0;
+
 /// Bytes of journal region actually mapped.
 pub var journal_bytes: u32 = 0;
 
@@ -58,11 +57,13 @@ pub fn init(journal_region_bytes: usize) void {
     // Identity map: low memory (VGA, loader data) and the kernel image.
     // Page 0 stays unmapped so a null dereference faults.
     var page: usize = 1;
+
     while (page < (kend >> 12)) : (page += 1) {
         const addr = page << 12;
         const ro = addr >= kstart and addr < ro_end;
         ident_pt[page >> 10][page & 1023] = @as(u32, @intCast(addr)) | P | (if (ro) 0 else RW);
     }
+
     for (0..IDENT_TABLES) |i| pd[i] = @as(u32, @intCast(@intFromPtr(&ident_pt[i]))) | P | RW;
 
     // The world: 4 KiB pages, holes left absent, never the Global bit.
@@ -70,6 +71,7 @@ pub fn init(journal_region_bytes: usize) void {
         if (layout.isHole(wp)) continue;
         world_pt[wp >> 10][wp & 1023] = (world_phys + @as(u32, @intCast(wp << 12))) | P | RW;
     }
+
     const wpd = layout.WORLD_BASE >> 22;
     for (0..world_pt.len) |i| pd[wpd + i] = @as(u32, @intCast(@intFromPtr(&world_pt[i]))) | P | RW;
 
@@ -115,17 +117,21 @@ pub fn clearAllDirty() void {
 
 pub fn countDirty() u32 {
     var n: u32 = 0;
+
     for (0..layout.WORLD_PAGES) |p| {
         if (isDirty(p)) n += 1;
     }
+
     return n;
 }
 
 pub fn mappedPages() u32 {
     var n: u32 = 0;
+
     for (0..layout.WORLD_PAGES) |p| {
         if (isMapped(p)) n += 1;
     }
+
     return n;
 }
 

@@ -7,6 +7,7 @@
 #     nix-shell --run "./run.sh -display none"      # headless, serial on stdio
 # Environment: GROUNDHOG_DISK (default disk.img), GROUNDHOG_ACCEL (kvm|tcg),
 # GROUNDHOG_BUILD_ARGS (extra `zig build` arguments).
+
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,6 +15,7 @@ cd "$(dirname "$0")"
 zig build ${GROUNDHOG_BUILD_ARGS:-}
 
 DISK="${GROUNDHOG_DISK:-disk.img}"
+
 # The disk is the world. Create it only if it does not exist; never
 # truncate or recreate an existing image.
 if [ ! -e "$DISK" ]; then
@@ -22,6 +24,7 @@ if [ ! -e "$DISK" ]; then
 fi
 
 ACCEL="${GROUNDHOG_ACCEL:-}"
+
 if [ -z "$ACCEL" ]; then
     if [ -w /dev/kvm ]; then ACCEL=kvm; else ACCEL=tcg; fi
 fi

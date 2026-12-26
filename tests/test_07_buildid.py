@@ -1,17 +1,19 @@
 """Test 7: a world is only valid for the exact kernel that wrote it. A
 different build must say so, start fresh, and leave the disk alone until
 `forget`. Also the boot-time ways out: `-append fresh` and `oldslot`."""
+
 import time
 import unittest
-
 import harness
 
 
 class BuildId(unittest.TestCase):
     def test_mismatch_keeps_then_forget_replaces(self):
         other = harness.build_variant("salted", "-Dsalt=pepper")
+
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             # The original build writes a world.
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
@@ -24,6 +26,7 @@ class BuildId(unittest.TestCase):
                 self.assertEqual(r["ok"], 1)
                 seq_orig = r["seq"]
                 vm.kill()
+
             before = harness.file_hash(disk)
             img_orig = harness.parse_image(disk)
 
@@ -40,6 +43,7 @@ class BuildId(unittest.TestCase):
                 vm.cmd("count")
                 self.assertIn("Not written", vm.cmd("sync"))
                 self.assertEqual(vm.flush()["ok"], 0)
+
                 # Stop and resume time: still nothing written.
                 vm.ctl("p", reply="step")
                 vm.ctl("c", reply="resumed")
@@ -49,6 +53,7 @@ class BuildId(unittest.TestCase):
                 self.assertEqual(st["flushes"], 0)
                 vm.assert_no_panic()
                 vm.kill()
+
             self.assertEqual(harness.file_hash(disk), before, "a mismatched kernel must not write to the disk")
 
             # The original build still finds its world intact.
@@ -59,6 +64,7 @@ class BuildId(unittest.TestCase):
                 self.assertGreaterEqual(vm.count(), c_orig)
                 self.assertIn("original world", "\n".join(vm.screen()))
                 vm.kill()
+
             self.assertEqual(harness.file_hash(disk), before)
 
             # `forget` under the mismatched build replaces it.
@@ -77,6 +83,7 @@ class BuildId(unittest.TestCase):
                 vm.send("forget\r")
                 vm.wait_for(r"Type 'yes': $", 10, start=mark)
                 vm.send("yes\r")
+
                 # A fresh world greets us again.
                 vm.wait_for(r"A brand new world.*?\n> ", 20, start=mark)
                 st = vm.status()
@@ -90,6 +97,7 @@ class BuildId(unittest.TestCase):
                 c_new = vm.count()
                 self.assertEqual(vm.flush()["ok"], 1)
                 vm.kill()
+
             img = harness.parse_image(disk)
             self.assertIsNotNone(img["newest"])
             self.assertNotEqual(img["newest"]["build_id"], img_orig["newest"]["build_id"])
@@ -113,6 +121,7 @@ class BuildId(unittest.TestCase):
     def test_append_fresh_and_oldslot(self):
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
                 vm.wait_prompt()
@@ -125,6 +134,7 @@ class BuildId(unittest.TestCase):
                 r2 = vm.flush()
                 self.assertEqual((r1["ok"], r2["ok"]), (1, 1))
                 vm.kill()
+
             before = harness.file_hash(disk)
             img = harness.parse_image(disk)
             self.assertTrue(all(s["valid"] for s in img["slots"]))
@@ -143,6 +153,7 @@ class BuildId(unittest.TestCase):
                 time.sleep(4)
                 self.assertEqual(vm.status()["flushes"], 0)
                 vm.kill()
+
             self.assertEqual(harness.file_hash(disk), before)
 
             # `oldslot`: load the older valid slot.
@@ -153,6 +164,7 @@ class BuildId(unittest.TestCase):
                 self.assertLessEqual(old["ticks"], img["newest"]["ticks"])
                 self.assertGreaterEqual(vm.count(), c1 - 20)
                 vm.kill()
+
             self.assertEqual(harness.file_hash(disk), before)
 
             # A normal boot still gets the newest.
@@ -161,6 +173,7 @@ class BuildId(unittest.TestCase):
                 self.assertEqual(kind, "resumed")
                 self.assertEqual(vm.boot_seq, r2["seq"])
                 self.assertGreaterEqual(vm.count(), c2)
+
                 # After falling back the newer slot is the one overwritten
                 # first; here we loaded the newest, so the older goes first.
                 r = vm.flush()
@@ -170,8 +183,10 @@ class BuildId(unittest.TestCase):
     def test_fallback_overwrites_rejected_slot_first(self):
         """Corrupt the newest slot: boot falls back to the older one, and the
         next flush lands on the corrupt (rejected) slot, not the good one."""
+
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
                 vm.wait_prompt()
@@ -181,9 +196,11 @@ class BuildId(unittest.TestCase):
                 vm.wait_epochs(10)
                 r2 = vm.flush()
                 vm.kill()
+
             img = harness.parse_image(disk)
             newest = img["newest"]
             self.assertEqual(newest["seq"], r2["seq"])
+
             # Flip a byte in a data page of the newest slot (a torn write).
             with open(disk, "r+b") as f:
                 off = newest["slot"] * harness.SLOT_SECTORS * 512 + harness.HEADER_SECTORS * 512 + 100
@@ -191,9 +208,11 @@ class BuildId(unittest.TestCase):
                 b = f.read(1)
                 f.seek(off)
                 f.write(bytes([b[0] ^ 0xFF]))
+
             img = harness.parse_image(disk)
             self.assertEqual(img["newest"]["seq"], r1["seq"])
             self.assertEqual(img["max_seq"], r2["seq"])
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
@@ -203,6 +222,7 @@ class BuildId(unittest.TestCase):
                 self.assertEqual(r["slot"], r2["slot"], "the rejected slot is the one to overwrite first")
                 self.assertGreater(r["seq"], r2["seq"], "sequence continues from the highest intact header")
                 vm.kill()
+
             img = harness.parse_image(disk)
             self.assertTrue(all(s["valid"] for s in img["slots"]))
 

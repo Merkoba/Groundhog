@@ -1,11 +1,10 @@
 """Milestone 6: things worth undoing. The notepad (no save, ever) and
 snake (with a free "take that back" button), and the focus model."""
+
 import os
 import time
 import unittest
-
 import harness
-
 ESC = "\x1b"
 UP, DOWN, RIGHT, LEFT = "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"
 
@@ -18,6 +17,7 @@ class Notepad(unittest.TestCase):
     def test_text_is_simply_still_there(self):
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
                 vm.wait_prompt()
@@ -30,31 +30,38 @@ class Notepad(unittest.TestCase):
                 self.assertEqual(rows[3].rstrip(), "today was the same as yesterday.")
                 self.assertRegex(rows[0], r"count: \d+")  # background programs keep running
                 self.assertIn("line 2, column 33", rows[23])
+
                 # Line editing: arrows and backspace.
                 vm.send(UP)
                 vm.send(LEFT * 3)
                 vm.send("\x7f" * 5 + "DIARY")
                 rows = vm.wait_screen(lambda rows: "DIARY" in rows[2])
+
                 # Up from column 33 lands at the end of the shorter line; three
                 # left; five backspaces eat "r dia".
                 self.assertEqual(rows[2].rstrip(), "DeaDIARYry,")
+
                 # Esc gives the screen back to the shell; the shell did not
                 # see any of the typing.
                 vm.send(ESC)
                 rows = vm.wait_screen(lambda rows: rows[1].startswith(">"))
                 self.assertTrue(all(r.strip() == "" for r in rows[2:24]))
                 self.assertIn("ok", vm.cmd("echo ok"))
+
                 # Leaving is not quitting.
                 vm.send("notepad\r")
                 rows = vm.wait_screen(lambda rows: "notepad" in rows[1] and "yesterday." in rows[3])
                 self.assertIn("DIARY", rows[2])
+
                 # Input goes to the notepad and nobody else.
                 # (The cursor is where it was left too: go to the very end.)
                 vm.send(DOWN + RIGHT * 40 + " And today.")
                 vm.wait_screen(lambda rows: "yesterday. And today." in rows[3])
+
                 # No save. Pull the plug mid-sentence.
                 self.assertEqual(vm.flush()["ok"], 1)
                 vm.kill()
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
@@ -100,8 +107,10 @@ class Notepad(unittest.TestCase):
             vm.send("x" * 100 + "\r")
             rows = vm.wait_screen(lambda rows: rows[3].rstrip() == "x" * 20)
             self.assertEqual(rows[2], "x" * 80)
+
             for i in range(30):
                 vm.send("line %d\r" % i)
+
             rows = vm.wait_screen(lambda rows: any("line 29" in r for r in rows))
             self.assertIn("notepad", rows[1])  # the title is not scrolled away
             self.assertNotIn("xxxx", "".join(rows[2:23]))  # the top has scrolled out
@@ -124,14 +133,17 @@ class Snake(unittest.TestCase):
             self.assertIn("*", "".join(rows[3:23]))
             self.assertRegex(rows[0], r"count: \d+")
             head0 = [r.index("@") for r in rows[3:23] if "@" in r][0]
+
             # It moves on its own.
             vm.wait_epochs(10)
             rows = vm.screen()
             head1 = [r.index("@") for r in rows[3:23] if "@" in r][0]
             self.assertGreater(head1, head0)
+
             # Let it run into the right-hand wall.
             vm.wait_screen(lambda rows: "Game over" in rows[12], timeout=20)
             self.assertIn("OUCH", vm.screen()[1])
+
             # Take that back: two seconds, by the kernel, not the game.
             vm.ctl("B", reply="step")
             r = vm.ctl("B", reply="step")
@@ -139,6 +151,7 @@ class Snake(unittest.TestCase):
             rows = vm.screen()
             self.assertNotIn("Game over", rows[12])
             self.assertIn("@", "".join(rows[3:23]))
+
             # Steer away before time runs on (the key is delivered after
             # the resume; the resuming command itself is not a key).
             vm.ctl("c", reply="resumed")
@@ -149,6 +162,7 @@ class Snake(unittest.TestCase):
             rows = vm.screen()
             self.assertNotIn("Game over", rows[12], "the snake was steered away from the wall it had hit")
             self.assertNotIn("OUCH", rows[1])
+
             # Pause, then leave.
             vm.send("p")
             vm.wait_screen(lambda rows: "PAUSED" in rows[1])
@@ -161,6 +175,7 @@ class Snake(unittest.TestCase):
     def test_real_keys_and_rewind_hotkey(self):
         """Arrow keys from the PS/2 keyboard steer; F9 un-happens the crash;
         the key that resumes time is swallowed, not used to steer."""
+
         with harness.VM() as vm:
             vm.wait_boot()
             vm.wait_prompt()

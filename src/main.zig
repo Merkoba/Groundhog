@@ -1,4 +1,5 @@
 //! Groundhog: a toy operating system with a whole-machine undo button.
+
 const std = @import("std");
 const build_options = @import("build_options");
 const x86 = @import("x86.zig");
@@ -33,9 +34,11 @@ pub const panic = @import("zigpanic.zig").Panic(kpanic.call);
 /// changing behaviour.
 export const build_salt: [32]u8 = blk: {
     var s: [32]u8 = @splat(0);
+
     for (build_options.salt, 0..) |c, i| {
         if (i < 32) s[i] = c;
     }
+
     break :blk s;
 };
 
@@ -69,6 +72,7 @@ pub fn freshWorld() void {
     for (0..layout.WORLD_PAGES) |p| {
         if (paging.isMapped(p)) @memset(paging.worldPage(p), 0);
     }
+
     genesis.create(rtc.now());
     history.reset();
 }
@@ -84,14 +88,18 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
     pit.init();
     kbd.init();
     paging.init(history.REGION_BYTES);
+
     klog("paging on: world {x:0>8} (phys {x:0>8}), shadow phys {x:0>8}, journal phys {x:0>8} ({d} MiB)", .{
         layout.WORLD_BASE, paging.world_phys, paging.shadow_phys, paging.journal_phys, paging.journal_bytes >> 20,
     });
+
     const b = disk.boot();
     const id = disk.buildId();
+
     klog("build id {x:0>2}{x:0>2}{x:0>2}{x:0>2}..., layout {d}, journal {d} MiB, disk {s}", .{
         id[0], id[1], id[2], id[3], layout.LAYOUT_VERSION, layout.JOURNAL_MB, if (b.kind != .fresh or disk.hold() != .nodisk) "present" else "absent",
     });
+
     switch (b.kind) {
         .resumed => {
             // The world's screen is exactly as it was left; anything said
@@ -100,13 +108,16 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
             klog("boot: resumed world from slot {d} (flush #{d}); it was away for {d} s", .{ b.slot, b.seq, b.away });
             timeline.setNote("resumed, away {d}s", .{b.away});
         },
+
         .fresh => {
             freshWorld();
             klog("boot: fresh world (no saved world on disk)", .{});
             timeline.setNote("fresh world", .{});
         },
+
         .set_aside => {
             freshWorld();
+
             if (b.mismatch) {
                 klog("boot: set aside an incompatible world (build ID or layout mismatch). Fresh world, NOT persisted; the old world stays on disk until 'forget'", .{});
             } else {
@@ -114,6 +125,7 @@ export fn kmain(magic: u32, info: *const multiboot.Info) callconv(.c) noreturn {
             }
         },
     }
+
     sched.refresh();
     kpanic.ready = true;
     sched.exit();

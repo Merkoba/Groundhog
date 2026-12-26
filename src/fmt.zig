@@ -1,4 +1,5 @@
 //! Tiny formatting helpers that need no allocator and no globals.
+
 const std = @import("std");
 
 /// Format into a caller-supplied buffer, truncating instead of failing.

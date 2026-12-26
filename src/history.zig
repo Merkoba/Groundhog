@@ -10,11 +10,11 @@
 //! again.
 //!
 //! Everything here runs on the kernel stack with interrupts off.
+
 const std = @import("std");
 const layout = @import("layout.zig");
 const paging = @import("paging.zig");
 const root = @import("world/root.zig");
-
 const PAGE = layout.PAGE;
 const PAGES = layout.WORLD_PAGES;
 pub const SLOTS: u32 = layout.JOURNAL_SLOTS;
@@ -32,6 +32,7 @@ const Rec = extern struct {
     first_slot: u32,
     count: u32,
     sum: u32,
+
     /// World tick at which the epoch was recorded.
     tick: u32,
 };
@@ -39,6 +40,7 @@ const Rec = extern struct {
 const REC_BYTES = REC_CAP * @sizeOf(Rec);
 const SLOTPAGE_BYTES = SLOTS * @sizeOf(u16);
 const DATA_OFFSET = (REC_BYTES + SLOTPAGE_BYTES + PAGE - 1) & ~@as(usize, PAGE - 1);
+
 /// Size of the whole journal mapping.
 pub const REGION_BYTES = DATA_OFFSET + SLOTS * PAGE;
 
@@ -57,11 +59,14 @@ inline fn slotData(counter: u32) *[PAGE]u8 {
 /// once time runs on from an earlier epoch the numbers after it are reused
 /// for a different future, and `gen` goes up.
 pub var epoch: u32 = 0;
+
 /// Oldest epoch that can still be reached.
 pub var base: u32 = 0;
+
 /// Newest epoch in the journal (greater than `epoch` only while time is
 /// stopped somewhere in the past).
 pub var top: u32 = 0;
+
 /// Timeline generation: incremented whenever a future is discarded.
 pub var gen: u32 = 0;
 
@@ -93,9 +98,11 @@ const ZERO_CRC: u32 = blk: {
 
 fn isZero(p: *const [PAGE]u8) bool {
     const w: *const [PAGE / 4]u32 = @ptrCast(@alignCast(p));
+
     for (w) |x| {
         if (x != 0) return false;
     }
+
     return true;
 }
 
@@ -134,6 +141,7 @@ fn copyPage(dst: *[PAGE]u8, src: *const [PAGE]u8) void {
 fn swapPages(a: *[PAGE]u8, b: *[PAGE]u8) void {
     const wa: *[PAGE / 4]u32 = @ptrCast(@alignCast(a));
     const wb: *[PAGE / 4]u32 = @ptrCast(@alignCast(b));
+
     for (wa, wb) |*x, *y| {
         const t = x.*;
         x.* = y.*;
@@ -147,12 +155,14 @@ fn swapPages(a: *[PAGE]u8, b: *[PAGE]u8) void {
 pub fn reset() void {
     critical = true;
     world_sum = 0;
+
     for (0..PAGES) |p| {
         if (!paging.isMapped(p)) {
             page_crc[p] = 0;
             page_zero[p] = false;
             continue;
         }
+
         const wp = paging.worldPage(p);
         copyPage(paging.shadowPage(p), wp);
         const zero = isZero(wp);
@@ -160,6 +170,7 @@ pub fn reset() void {
         page_zero[p] = zero;
         world_sum +%= mix(page_crc[p], p);
     }
+
     paging.clearAllDirty();
     stale = @splat(@splat(true));
     base = epoch;
@@ -187,6 +198,7 @@ pub fn snapshot() void {
     const r = rec(n);
     r.first_slot = slot_head;
     var count: u32 = 0;
+
     for (0..PAGES) |p| {
         if (!paging.isDirty(p)) continue;
         const sp = paging.shadowPage(p);
@@ -198,10 +210,12 @@ pub fn snapshot() void {
         refresh(p);
         count += 1;
     }
+
     // Not optional: a TLB entry that still remembers a page as dirty would
     // stop the CPU from setting the bit again, and later writes would be
     // missed.
     paging.flushTlb();
+
     r.count = count;
     r.sum = world_sum;
     r.tick = root.root().ticks;
@@ -215,9 +229,11 @@ pub fn snapshot() void {
 /// page from the shadow.
 pub fn discardDirty() void {
     critical = true;
+
     for (0..PAGES) |p| {
         if (paging.isDirty(p)) copyPage(paging.worldPage(p), paging.shadowPage(p));
     }
+
     paging.clearAllDirty();
     critical = false;
 }
@@ -225,6 +241,7 @@ pub fn discardDirty() void {
 fn stepBack() void {
     const r = rec(epoch);
     var i: u32 = 0;
+
     while (i < r.count) : (i += 1) {
         const s = r.first_slot +% i;
         const p = slot_page[s % SLOTS];
@@ -233,12 +250,14 @@ fn stepBack() void {
         copyPage(paging.worldPage(p), sp);
         refresh(p);
     }
+
     epoch -= 1;
 }
 
 fn stepForward() void {
     const r = rec(epoch + 1);
     var i: u32 = 0;
+
     while (i < r.count) : (i += 1) {
         const s = r.first_slot +% i;
         const p = slot_page[s % SLOTS];
@@ -247,6 +266,7 @@ fn stepForward() void {
         copyPage(paging.worldPage(p), sp);
         refresh(p);
     }
+
     epoch += 1;
 }
 
@@ -260,8 +280,10 @@ pub fn moveTo(n: u32) void {
     critical = true;
     while (epoch > n) stepBack();
     while (epoch < n) stepForward();
+
     // The restore wrote through the world mapping and set Dirty bits.
     paging.clearAllDirty();
+
     if (world_sum != rec(epoch).sum) @panic("journal checksum mismatch after a time step");
     critical = false;
 }
@@ -269,10 +291,12 @@ pub fn moveTo(n: u32) void {
 /// Let time run on from here: the future beyond the current epoch is gone.
 pub fn truncateFuture() void {
     critical = true;
+
     if (top > epoch) {
         slot_head = rec(epoch + 1).first_slot;
         top = epoch;
     }
+
     gen += 1;
     critical = false;
 }
@@ -291,12 +315,14 @@ pub const Scan = struct { sum: u32, recorded: u32, shadow_equal: bool, cached: u
 pub fn fullScan() Scan {
     var sum: u32 = 0;
     var equal = true;
+
     for (0..PAGES) |p| {
         if (!paging.isMapped(p)) continue;
         const wp = paging.worldPage(p);
         sum +%= mix(crcOf(wp), p);
         if (!std.mem.eql(u8, wp, paging.shadowPage(p))) equal = false;
     }
+
     return .{ .sum = sum, .recorded = rec(epoch).sum, .shadow_equal = equal, .cached = world_sum };
 }
 

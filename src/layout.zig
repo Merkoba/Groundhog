@@ -1,8 +1,8 @@
 //! The fixed memory layout. None of this changes after boot: the world's
 //! page mappings are part of the kernel, not the world, so they must never
 //! depend on what programs do.
-const build_options = @import("build_options");
 
+const build_options = @import("build_options");
 pub const PAGE = 4096;
 
 /// The world: one contiguous region at one virtual address, mapped once.

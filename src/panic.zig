@@ -12,6 +12,7 @@
 //!  - Whether a panic is recoverable is decided by what the kernel was
 //!    doing: a fault while the shadow, the journal or the disk bookkeeping
 //!    were part-way through a change cannot be rewound, and halts.
+
 const std = @import("std");
 const x86 = @import("x86.zig");
 const serial = @import("serial.zig");
@@ -33,7 +34,6 @@ const main = @import("main.zig");
 const root = @import("world/root.zig");
 const thread = @import("world/thread.zig");
 const programs = @import("world/programs.zig");
-
 const Kind = enum { exception, double_fault, assertion };
 
 /// What happened, captured without touching the world.
@@ -55,26 +55,34 @@ const Report = struct {
     esp: u32 = 0,
     msg: [120]u8 = undefined,
     msg_len: usize = 0,
+
     /// Was a world thread running (and which), or the kernel itself?
     in_thread: bool = false,
+
     tid: u32 = root.NONE,
     prog: u8 = 0,
 };
+
 var report: Report = .{};
 
 /// Set once the kernel is fully up; before that a panic just halts.
 pub var ready: bool = false;
+
 /// A panic while handling a panic halts.
 var in_panic: bool = false;
 
 /// Escalation: how many offers in a row (kernel state; never rewinds).
 var level: u32 = 0;
+
 /// World-run time (sched.run_ticks) when the last recovery resumed.
 var last_resume: u32 = 0;
+
 /// How far the last recovery rewound, in ticks.
 var last_distance: u32 = 0;
+
 /// The last recovery already went back to the oldest epoch there is.
 var hit_bottom: bool = false;
+
 /// Total panics recovered from since boot (for the status reply).
 pub var recovered: u32 = 0;
 
@@ -92,6 +100,7 @@ fn line(comptime f: []const u8, args: anytype) void {
     serial.freshLine();
     serial.write(s);
     serial.write("\n");
+
     if (out_row < vga.STATUS_ROW) {
         var padded: [vga.COLS]u8 = @splat(' ');
         const n = @min(s.len, vga.COLS - 2);
@@ -104,16 +113,19 @@ fn line(comptime f: []const u8, args: anytype) void {
 fn printReport() void {
     out_row = BOX_TOP;
     line("", .{});
+
     switch (report.kind) {
         .assertion => line("*** KERNEL ASSERTION: {s} (from {x:0>8})", .{ report.msg[0..report.msg_len], report.eip }),
         .double_fault => line("*** CPU EXCEPTION 8: double fault (the stack itself was unusable)", .{}),
         .exception => line("*** CPU EXCEPTION {d}: {s} (error code {x})", .{ report.vector, idt.exceptionName(report.vector), report.code }),
     }
+
     if (report.kind != .assertion) {
         line("  eip={x:0>8} cs={x:0>4} eflags={x:0>8} cr2={x:0>8}", .{ report.eip, report.cs, report.eflags, report.cr2 });
         line("  eax={x:0>8} ebx={x:0>8} ecx={x:0>8} edx={x:0>8}", .{ report.eax, report.ebx, report.ecx, report.edx });
         line("  esi={x:0>8} edi={x:0>8} ebp={x:0>8} esp={x:0>8}", .{ report.esi, report.edi, report.ebp, report.esp });
     }
+
     if (report.in_thread) {
         line("  in thread {d} ({s})", .{ report.tid, progName(report.prog) });
     } else {
@@ -139,14 +151,17 @@ var poll_e0: bool = false;
 
 fn pollKey() ?u8 {
     const st = x86.inb(0x64);
+
     if (st & 1 != 0) {
         const b = x86.inb(0x60);
+
         if (st & 0x20 == 0) {
             if (b == 0xE0) {
                 poll_e0 = true;
             } else {
                 const e0 = poll_e0;
                 poll_e0 = false;
+
                 // Break codes and extended keys mean nothing here.
                 if (b & 0x80 == 0 and !e0) {
                     const c = keymap.plain[b];
@@ -155,6 +170,7 @@ fn pollKey() ?u8 {
             }
         }
     }
+
     return serial.poll();
 }
 
@@ -170,6 +186,7 @@ fn relax() void {
 fn drain() void {
     const per_ms = disk.tscPerMs();
     const until = x86.rdtsc() + 300 * per_ms;
+
     while (x86.rdtsc() < until) {
         _ = pollKey();
         relax();
@@ -181,9 +198,11 @@ fn ask(allowed: []const u8) u8 {
     drain();
     serial.freshLine();
     serial.write("@@panic ready\n");
+
     while (true) {
         if (pollKey()) |raw| {
             const c = if (raw >= 'A' and raw <= 'Z') raw + 32 else raw;
+
             for (allowed) |a| {
                 if (a == c) {
                     line("  > {c}", .{c});
@@ -191,6 +210,7 @@ fn ask(allowed: []const u8) u8 {
                 }
             }
         }
+
         relax();
     }
 }
@@ -201,9 +221,11 @@ fn ask(allowed: []const u8) u8 {
 /// registers into idt.exc_regs and moved to the panic stack.
 export fn exceptionEntry() callconv(.c) noreturn {
     const r = idt.exc_regs;
+
     // The five words the CPU pushed: the one thing read from the faulting
     // stack. The CPU has just written them, so they are readable.
     const f: *const [5]u32 = @ptrFromInt(r.frame);
+
     report = .{
         .kind = .exception,
         .vector = f[0],
@@ -221,6 +243,7 @@ export fn exceptionEntry() callconv(.c) noreturn {
         .ebp = r.ebp,
         .esp = r.frame + 20,
     };
+
     handle();
 }
 
@@ -238,6 +261,7 @@ pub fn doubleFaultEntry() callconv(.naked) noreturn {
 export fn doubleFaultMain() callconv(.c) noreturn {
     // The CPU saved the faulting context into the main TSS.
     const t = gdt.tss_main;
+
     report = .{
         .kind = .double_fault,
         .vector = 8,
@@ -254,11 +278,13 @@ export fn doubleFaultMain() callconv(.c) noreturn {
         .ebp = t.ebp,
         .esp = t.esp,
     };
+
     // We are inside the double-fault task. Before anything is resumed: the
     // task register back on the main TSS, Busy bits as they were, NT clear,
     // and the double-fault TSS re-armed. Otherwise the next iret would
     // switch tasks and the next double fault could not be delivered.
     gdt.leaveDoubleFaultTask();
+
     handle();
 }
 
@@ -270,11 +296,13 @@ pub fn call(msg: []const u8, ra: ?usize) noreturn {
     const n = @min(msg.len, report.msg.len);
     @memcpy(report.msg[0..n], msg[0..n]);
     report.msg_len = n;
+
     asm volatile (std.fmt.comptimePrint(
             \\ movl $panic_stack+{d}, %esp
             \\ xorl %ebp, %ebp
             \\ call panicOnOwnStack
         , .{idt.PANIC_STACK_SIZE - 16}));
+
     unreachable;
 }
 
@@ -300,10 +328,10 @@ fn handle() noreturn {
     report.prog = sched.last_resumed_prog;
     printReport();
     serial.write("@@panic begin\n");
-
     if (in_panic) die("A second failure while handling the first.");
     in_panic = true;
     if (!ready) die("This happened before the kernel was up.");
+
     // What cannot be rewound: a failure while the kernel was part-way
     // through changing the shadow, the journal or the disk bookkeeping.
     if (history.critical) die("The history itself was being changed: this cannot be rewound.");
@@ -317,23 +345,28 @@ fn handle() noreturn {
     // An unrelated crash long after the last one starts small again; one
     // that comes round again within the window escalates.
     const since = sched.run_ticks -% last_resume;
+
     if (level > 0 and since > @max(CALM_TICKS, 2 * last_distance)) {
         level = 0;
         hit_bottom = false;
     }
 
     const offer_row = out_row;
+
     while (true) {
         // (Re)draw the offer below the report.
         var row = offer_row;
         while (row < out_row) : (row += 1) vga.rowText(row, "", BOX_ATTR);
         out_row = offer_row;
         const hist = history.epoch - history.base;
+
         // Already rewound to the oldest epoch in this run of panics, and
         // it came back anyway.
         const bottomed = level > 0 and hit_bottom;
+
         const want = distanceEpochs(level);
         const dist = @min(want, hist);
+
         // With no epochs to go back to, the first offer can still discard
         // the unfinished moment since the last shadow; after that a plain
         // rewind has nothing left to offer.
@@ -345,6 +378,7 @@ fn handle() noreturn {
         var opts: [6]u8 = undefined;
         var n: usize = 0;
         line("", .{});
+
         if (level == 0) {
             line("Something went wrong. Rewind to before it happened? [y/n]", .{});
         } else if (can_rewind) {
@@ -352,29 +386,35 @@ fn handle() noreturn {
         } else {
             line("Something went wrong again, and there is no history left to rewind to.", .{});
         }
+
         if (can_rewind) {
             opts[n] = 'y';
             n += 1;
         }
+
         if (can_stop) {
             opts[n] = 's';
             n += 1;
+
             if (report.tid == root.SHELL_TID) {
                 line("  [s] rewind, and restart the shell on a clean stack", .{});
             } else {
                 line("  [s] rewind, and stop the thread that faulted: {d} ({s})", .{ report.tid, progName(report.prog) });
             }
         }
+
         if (can_older) {
             opts[n] = 'o';
             n += 1;
             line("  [o] load the older world from the other disk slot", .{});
         }
+
         if (can_fresh) {
             opts[n] = 'f';
             n += 1;
             line("  [f] start a fresh world (asks again first)", .{});
         }
+
         opts[n] = 'n';
         n += 1;
         if (level > 0 or can_older or can_fresh) line("  [n] halt; the disk keeps the last good flush", .{});
@@ -386,11 +426,14 @@ fn handle() noreturn {
             'y' => recover(dist, false),
             's' => recover(dist, true),
             'o' => loadOlder(),
+
             'f' => {
                 line("Really throw this world away and start a fresh one? [y/n]", .{});
                 if (ask("yn") == 'y') startFresh();
+
                 // Otherwise: offer again.
             },
+
             else => die("As you wish."),
         }
     }
@@ -403,6 +446,7 @@ fn leave(distance_ticks: u32, bottom: bool) noreturn {
     last_resume = sched.run_ticks;
     hit_bottom = bottom;
     recovered += 1;
+
     // Polling swallowed break codes the interrupt handler would have seen:
     // forget which keys are held, or a hotkey is stuck down afterwards.
     // The same goes for any half-read escape sequence or control command,
@@ -429,13 +473,16 @@ fn recover(epochs: u32, stop_thread: bool) noreturn {
     history.truncateFuture();
     const back = before -% history.tickOf(history.epoch);
     const bottom = history.epoch == history.base;
+
     // A resumed world that panics starts its probation again.
     disk.restartProbation();
+
     if (stop_thread) {
         timeline.setNote("rewound {d}.{d} s, stopped {s}", .{ back / 100, (back / 10) % 10, progName(report.prog) });
     } else {
         timeline.setNote("panic: rewound {d}.{d} s", .{ back / 100, (back / 10) % 10 });
     }
+
     if (stop_thread) {
         // From here the world is trusted again; if removing the thread
         // itself fails, that is a new panic with its own offer.
@@ -444,16 +491,19 @@ fn recover(epochs: u32, stop_thread: bool) noreturn {
         if (tid == root.SHELL_TID) thread.restartShell() else thread.kill(tid);
         in_panic = true;
     }
+
     leave(back, bottom);
 }
 
 /// No history: fall back to the older image on disk. A new timeline.
 fn loadOlder() noreturn {
     disk.rejectCurrent();
+
     if (!disk.loadOlder()) {
         line("The older slot could not be loaded either.", .{});
         startFresh();
     }
+
     root.pushInput(root.Event.AWAY | @min(disk.away_secs, 0x00FF_FFFF));
     timeline.setNote("loaded the older world from disk", .{});
     level = 0;

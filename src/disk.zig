@@ -11,6 +11,7 @@
 //!
 //! Flushes write from the shadow (a point-in-time image) with the world
 //! paused: interrupts are off for the whole flush.
+
 const std = @import("std");
 const x86 = @import("x86.zig");
 const ata = @import("ata.zig");
@@ -21,17 +22,14 @@ const paging = @import("paging.zig");
 const history = @import("history.zig");
 const multiboot = @import("multiboot.zig");
 const root = @import("world/root.zig");
-
 const PAGE = layout.PAGE;
 const PAGES = layout.WORLD_PAGES;
-
 pub const SLOTS = history.DISK_SLOTS;
 pub const HEADER_SECTORS = 48;
 const SECTORS_PER_PAGE = PAGE / 512;
 pub const SLOT_SECTORS = HEADER_SECTORS + PAGES * SECTORS_PER_PAGE;
 pub const FORMAT_VERSION: u32 = 1;
 const MAGIC = "GROUNDHG";
-
 pub const FLAG_HOLE: u8 = 0; // not part of the world (guard page)
 pub const FLAG_ZERO: u8 = 1; // all zero: its sectors are neither written nor read
 pub const FLAG_DATA: u8 = 2;
@@ -42,12 +40,16 @@ pub const Header = extern struct {
     layout: u32,
     build_id: [20]u8,
     seq: u32,
+
     /// Real-time clock at the flush: "how long was I away".
     rtc: u32,
+
     world_ticks: u32,
     world_pages: u32,
+
     /// CRC32 of the whole header with this field as zero.
     header_crc: u32,
+
     page_crc: [PAGES]u32,
     page_flag: [PAGES]u8,
 };
@@ -67,18 +69,23 @@ pub const NO_SLOT: u8 = 0xFF;
 pub const SlotInfo = struct {
     /// Header magic and checksum are good.
     intact: bool = false,
+
     /// ...and it was written by this exact kernel and layout.
     compatible: bool = false,
+
     seq: u32 = 0,
     rtc: u32 = 0,
+
     /// This slot was loaded, and the world in it panicked with no history
     /// to rewind to. Do not offer it again this boot.
     rejected: bool = false,
 };
+
 pub var slots: [SLOTS]SlotInfo = @splat(.{});
 
 /// Slot the running world was most recently loaded from or written to.
 pub var cur_slot: u8 = NO_SLOT;
+
 pub var next_seq: u32 = 1;
 
 /// An incompatible (or deliberately skipped) world is on the disk and is
@@ -92,7 +99,6 @@ pub const PROBATION_TICKS = 10 * pit.HZ;
 
 const FLUSH_EPOCHS = 20; // periodic flush every 2 s of world time
 var epochs_since_flush: u32 = 0;
-
 pub const Boot = enum { fresh, resumed, set_aside };
 pub var boot_kind: Boot = .fresh;
 pub var away_secs: u32 = 0;
@@ -103,9 +109,12 @@ pub var critical: bool = false;
 
 // Statistics for the status bar and the control channel.
 pub var last_seq: u32 = 0; // sequence number of the last completed flush
+
 /// World tick of the image written by the last completed flush.
 pub var last_ticks: u32 = 0;
+
 pub var last_ok: bool = true;
+
 /// How long the world was paused by the last flush, and how long that
 /// flush took from first write to durable header.
 pub var last_ms: u32 = 0;
@@ -154,8 +163,10 @@ fn readHeader(slot: u8) SlotInfo {
     info.intact = true;
     info.seq = h.seq;
     info.rtc = h.rtc;
+
     info.compatible = h.format == FORMAT_VERSION and h.layout == layout.LAYOUT_VERSION and
         h.world_pages == PAGES and std.mem.eql(u8, &h.build_id, buildId());
+
     return info;
 }
 
@@ -165,23 +176,29 @@ fn loadSlot(slot: u8) bool {
     const info = readHeader(slot);
     if (!info.intact or !info.compatible) return false;
     const h = hdr();
+
     for (0..PAGES) |p| {
         const mapped = paging.isMapped(p);
+
         switch (h.page_flag[p]) {
             FLAG_HOLE => if (mapped) return false,
+
             FLAG_ZERO => {
                 if (!mapped) return false;
                 @memset(paging.worldPage(p), 0);
             },
+
             FLAG_DATA => {
                 if (!mapped) return false;
                 const wp = paging.worldPage(p);
                 if (!ata.read(pageLba(slot, p), SECTORS_PER_PAGE, wp)) return false;
                 if (std.hash.Crc32.hash(wp) != h.page_crc[p]) return false;
             },
+
             else => return false,
         }
     }
+
     if (root.root().magic != root.MAGIC) return false;
     return true;
 }
@@ -210,6 +227,7 @@ pub fn hold() Why {
 /// Which slot the next flush overwrites.
 pub fn targetSlot() u8 {
     if (cur_slot != NO_SLOT) return 1 - cur_slot;
+
     // Nothing loaded or written yet: prefer a slot with nothing in it.
     if (!slots[0].intact) return 0;
     if (!slots[1].intact) return 1;
@@ -239,6 +257,7 @@ fn fail() void {
     stage = .idle;
     last_ok = false;
     ata.reset();
+
     // The disk reported an error: assume nothing about the target slot.
     slots[pend_target].intact = false;
     history.stale[pend_target] = @splat(true);
@@ -256,43 +275,51 @@ fn begin() bool {
     pend_target = target;
     pend_start_tsc = t0;
     epochs_since_flush = 0;
-
     var full = true;
     var written: u32 = 0;
     var ok = true;
+
     // Data: only pages changed since this slot was last written, and never
     // the sectors of all-zero pages.
     var p: usize = 0;
+
     while (p < PAGES and ok) {
         if (!paging.isMapped(p)) {
             p += 1;
             continue;
         }
+
         if (!stale[p]) {
             full = false;
             p += 1;
             continue;
         }
+
         if (history.page_zero[p]) {
             stale[p] = false;
             p += 1;
             continue;
         }
+
         // Batch a run of consecutive pages into one command (the shadow is
         // contiguous, so a run of pages is a run of bytes).
         var run: usize = 1;
         while (run < 32 and p + run < PAGES and paging.isMapped(p + run) and stale[p + run] and !history.page_zero[p + run]) run += 1;
         ok = ata.writeFrom(pageLba(target, p), @intCast(run * SECTORS_PER_PAGE), paging.shadowPage(p), paging.shadow_phys + @as(u32, @intCast(p * PAGE)));
+
         if (ok) {
             // The slot's data area now holds this page as of this epoch;
             // any later change marks it stale again.
             for (p..p + run) |i| stale[i] = false;
         }
+
         written += @intCast(run);
         p += run;
     }
+
     pend_full = full;
     pend_pages = written;
+
     if (ok) {
         // The header for exactly this epoch, built now while the checksums
         // describe what was just written.
@@ -307,6 +334,7 @@ fn begin() bool {
         const shadow_root: *const root.Root = @ptrFromInt(layout.SHADOW_BASE + layout.PAGE_ROOT * PAGE);
         h.world_ticks = shadow_root.ticks;
         h.world_pages = PAGES;
+
         for (0..PAGES) |i| {
             if (!paging.isMapped(i)) {
                 h.page_flag[i] = FLAG_HOLE;
@@ -316,15 +344,20 @@ fn begin() bool {
                 h.page_crc[i] = history.page_crc[i];
             }
         }
+
         h.header_crc = headerCrc();
+
         // Make the data durable before anything points at it.
         ok = ata.flushCacheStart();
     }
+
     pend_pause_tsc = x86.rdtsc() - t0;
+
     if (!ok) {
         fail();
         return false;
     }
+
     stage = .data_sync;
     return true;
 }
@@ -334,11 +367,13 @@ fn begin() bool {
 fn advance() void {
     switch (stage) {
         .idle => {},
+
         .data_sync => {
             const done = ata.flushCacheDone() orelse return;
             critical = true;
             defer critical = false;
             const t0 = x86.rdtsc();
+
             // The header is what makes the new image the current one.
             // (hdr_buf is in the identity-mapped kernel image: virtual == physical.)
             const ok = done and ata.writeFrom(slotLba(pend_target), HEADER_SECTORS, &hdr_buf, @intFromPtr(&hdr_buf)) and ata.flushCacheStart();
@@ -346,6 +381,7 @@ fn advance() void {
             if (!ok) return fail();
             stage = .header_sync;
         },
+
         .header_sync => {
             const done = ata.flushCacheDone() orelse return;
             if (!done) return fail();
@@ -362,6 +398,7 @@ fn advance() void {
             last_pages = pend_pages;
             last_ms = tscMs(pend_pause_tsc);
             last_total_ms = tscMs(x86.rdtsc() - pend_start_tsc);
+
             if (pend_full) {
                 last_full_ms = last_ms;
                 last_full_pages = pend_pages;
@@ -377,6 +414,7 @@ fn advance() void {
 /// world stays paused: the caller has interrupts off).
 fn finish() void {
     var spins: u32 = 0;
+
     while (stage != .idle) : (spins += 1) {
         advance();
         if (spins > 400_000_000) fail();
@@ -392,11 +430,13 @@ pub fn flush() bool {
     const t0 = x86.rdtsc();
     if (!begin()) return false;
     finish();
+
     if (last_ok) {
         // Synchronous: the world was paused for all of it.
         last_ms = tscMs(x86.rdtsc() - t0);
         last_total_ms = last_ms;
     }
+
     return last_ok;
 }
 
@@ -522,34 +562,41 @@ pub fn boot() BootResult {
     tsc_per_ms = pit.calibrateTscPerMs();
     ata.init();
     var res: BootResult = .{ .kind = .fresh, .slot = NO_SLOT, .seq = 0, .away = 0, .mismatch = false };
+
     if (!ata.present or ata.sectors < SLOTS * SLOT_SECTORS) {
         ata.present = false;
         return res;
     }
+
     // Sequence numbers only go up: continue from the highest one in any
     // intact header, even one we will not or cannot load.
     var max_seq: u32 = 0;
     var any_intact = false;
     var any_incompatible = false;
+
     for (0..SLOTS) |s| {
         slots[s] = readHeader(@intCast(s));
+
         if (slots[s].intact) {
             any_intact = true;
             if (slots[s].seq > max_seq) max_seq = slots[s].seq;
             if (!slots[s].compatible) any_incompatible = true;
         }
     }
-    next_seq = max_seq + 1;
 
+    next_seq = max_seq + 1;
     const want_fresh = multiboot.hasWord("fresh");
     const want_old = multiboot.hasWord("oldslot");
+
     if (!want_fresh) {
         // Newest first; `oldslot` turns the order round.
         var order: [SLOTS]u8 = .{ 0, 1 };
         const newer_is_1 = slots[1].seq > slots[0].seq;
         if (newer_is_1 != want_old) order = .{ 1, 0 };
+
         for (order) |s| {
             if (!slots[s].intact or !slots[s].compatible) continue;
+
             if (loadSlot(s)) {
                 const now = rtc.now();
                 res = .{ .kind = .resumed, .slot = s, .seq = slots[s].seq, .away = now -| slots[s].rtc, .mismatch = false };
@@ -558,12 +605,14 @@ pub fn boot() BootResult {
                 away_secs = res.away;
                 return res;
             }
+
             // Header was fine but the pages were not: a flush was cut
             // short. This slot is fair game for the next flush.
             slots[s].compatible = false;
             slots[s].intact = false;
         }
     }
+
     // No world loaded. If the disk holds a world we could not or were told
     // not to use, keep it: run unpersisted until `forget`.
     if (any_incompatible or (want_fresh and any_intact)) {
@@ -572,5 +621,6 @@ pub fn boot() BootResult {
         res.mismatch = any_incompatible;
         boot_kind = .set_aside;
     }
+
     return res;
 }

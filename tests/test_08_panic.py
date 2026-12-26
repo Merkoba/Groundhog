@@ -3,16 +3,17 @@ offer; accepting it returns to a working shell. The prompt does not answer
 itself, the time bomb needs its thread stopped, a crash is never what gets
 persisted, and a world that panics with no history falls back to the older
 disk slot or a fresh world."""
+
 import re
 import time
 import unittest
-
 import harness
 
 
 def wait_offer(vm, start, timeout=30):
     """Wait for the panic offer and for the prompt to be ready for input.
     Returns the offer as a dict (level, options, history, distance)."""
+
     m = vm.wait_for(rb"@@panic offer ([^\r\n]*)\r?\n", timeout, start=start)
     offer = harness.parse_reply("offer", m.group(1).decode())
     vm.wait_for(rb"@@panic ready\r?\n", 20, start=m.end())
@@ -64,6 +65,7 @@ class PanicRewind(unittest.TestCase):
             ("assert", r"KERNEL ASSERTION: crash assert"),
             ("world", r"KERNEL ASSERTION: world damage.*in the kernel"),
         ]
+
         for flavour, expect in cases:
             with self.subTest(flavour=flavour), harness.VM() as vm:
                 vm.wait_boot()
@@ -74,8 +76,10 @@ class PanicRewind(unittest.TestCase):
                 offer, text = self.crash_and_recover(vm, flavour, re.compile(expect, re.S))
                 self.assertEqual(offer["level"], 0)
                 self.assertIn("Something went wrong. Rewind to before it happened? [y/n]", text)
+
                 if flavour != "world":
                     self.assertIn("in thread 0 (shell)", text)
+
                 # Everything else in the world is intact and running.
                 self.assertGreaterEqual(vm.count(), before - 30)
                 c = vm.count()
@@ -87,6 +91,7 @@ class PanicRewind(unittest.TestCase):
 
     def test_stack_overflow_twice(self):
         """The double-fault path survives being used: twice in one boot."""
+
         with harness.VM() as vm:
             vm.wait_boot()
             vm.wait_prompt()
@@ -95,9 +100,11 @@ class PanicRewind(unittest.TestCase):
             self.crash_and_recover(vm, "overflow", re.compile(r"double fault", re.S))
             offer, _ = self.crash_and_recover(vm, "overflow", re.compile(r"double fault", re.S))
             self.assertEqual(offer["level"], 1, "a second panic straight after the first escalates")
+
             # And an ordinary exception still works afterwards, as does a third.
             self.crash_and_recover(vm, "null", re.compile(r"page fault", re.S))
             self.crash_and_recover(vm, "overflow", re.compile(r"double fault", re.S))
+
             # Each offer rewound further than the last; by now that is past
             # the moment `count` was started. Threads still start and run.
             vm.send("\x7f" * 40 + "count\r")
@@ -111,12 +118,14 @@ class PanicRewind(unittest.TestCase):
             vm.wait_boot()
             vm.wait_prompt()
             mark = vm.mark()
+
             # The command, its "\r\n", and stray bytes right behind it.
             vm.send("crash null\r\nyyy\r\n\r\ny\r\n")
             wait_offer(vm, mark)
             time.sleep(1.5)
             self.assertNotIn("@@panic resumed", vm.text(mark))
             self.assertNotIn("@@panic halted", vm.text(mark))
+
             # Enter alone means nothing; neither does a letter not on offer.
             vm.send("\r\n")
             vm.send("q")
@@ -128,6 +137,7 @@ class PanicRewind(unittest.TestCase):
     def test_keyboard_answers_and_keys_not_stuck(self):
         """The prompt polls the real keyboard too, and afterwards no key is
         stuck down: hotkeys and typing still work."""
+
         with harness.VM() as vm:
             vm.wait_boot()
             vm.wait_prompt()
@@ -140,11 +150,14 @@ class PanicRewind(unittest.TestCase):
             self.assertNotIn("@@panic resumed", vm.text(mark))
             vm.sendkey("y")
             vm.wait_for(rb"@@panic resumed", 20, start=mark)
+
             # (The rewind left "crash div" typed but not entered.)
             self.assertTrue(vm.last_line().startswith("> crash d"), vm.last_line())
             mark = vm.mark()
+
             for _ in range(9):
                 vm.sendkey("backspace")
+
             vm.type_keys("echo ok\n")
             vm.wait_for(r"\nok\r?\n", 10, start=mark)
             st = vm.status()
@@ -171,6 +184,7 @@ class PanicRewind(unittest.TestCase):
             self.assertEqual(offer["level"], 0)
             self.assertNotIn("s", offer["options"])
             self.assertIn("in thread", vm.text(mark))
+
             # A plain rewind: the bomb comes straight back.
             m2 = vm.mark()
             answer(vm, "y")
@@ -180,6 +194,7 @@ class PanicRewind(unittest.TestCase):
             self.assertIn("f", offer["options"])
             self.assertRegex(vm.text(m2), r"stop the thread that faulted: \d+ \(bomb\)")
             answer(vm, "s")
+
             # A working shell, and everything else intact.
             shell_works(vm)
             ps = vm.cmd("ps")
@@ -212,6 +227,7 @@ class PanicRewind(unittest.TestCase):
     def test_crash_is_not_persisted(self):
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
                 vm.wait_prompt()
@@ -225,36 +241,44 @@ class PanicRewind(unittest.TestCase):
                 wait_offer(vm, mark)
                 time.sleep(3)  # sit at the offer: nothing may be flushed
                 vm.kill()
+
             img = harness.parse_image(disk)
             self.assertIsNotNone(img["newest"])
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
+
                 # Normally a working shell. If the fatal command was already
                 # queued when the last flush happened the offer comes back;
                 # accepting it must still reach a working shell.
                 time.sleep(1.5)
                 text = vm.text()
                 guard = 0
+
                 while "@@panic begin" in text and "@@panic resumed" not in text.split("@@panic begin")[-1]:
                     offer = wait_offer(vm, 0)
                     pick = "y" if "y" in offer["options"] else ("o" if "o" in offer["options"] else "f")
                     mark = vm.mark()
                     vm.send(pick)
+
                     if pick == "f":
                         vm.wait_for(rb"@@panic ready", 20, start=mark)
                         vm.send("y")
+
                     vm.wait_for(rb"@@panic resumed", 30, start=mark)
                     time.sleep(1.5)
                     text = vm.text(mark)
                     guard += 1
                     self.assertLess(guard, 8)
+
                 shell_works(vm)
                 self.assertGreaterEqual(vm.count(), c - 300)
 
     def test_answering_no_halts_and_next_boot_resumes(self):
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
+
             with harness.VM(disk=disk) as vm:
                 vm.wait_boot()
                 vm.wait_prompt()
@@ -272,10 +296,12 @@ class PanicRewind(unittest.TestCase):
                 vm.wait_for(rb"@@panic halted", 10, start=mark)
                 time.sleep(1.0)
                 vm.kill()
+
             img = harness.parse_image(disk)
             self.assertIsNotNone(img["newest"])
             self.assertGreaterEqual(img["newest"]["seq"], seq)
             self.assertLessEqual(img["newest"]["seq"], seq + 1)
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
@@ -287,6 +313,7 @@ class PanicRewind(unittest.TestCase):
     def test_crash_with_no_history_at_all(self):
         """A fatal command typed the instant the world is born: there is no
         epoch to go back to, only the unfinished moment to discard."""
+
         with harness.VM() as vm:
             vm.wait_boot()
             vm.wait_prompt()
@@ -301,6 +328,7 @@ class PanicRewind(unittest.TestCase):
     def bomb_on_disk(self, disk):
         """Leave a disk whose newest slot holds a ticking bomb and whose
         older slot holds the same world before the bomb was armed."""
+
         with harness.VM(disk=disk) as vm:
             vm.wait_boot()
             vm.wait_prompt()
@@ -316,6 +344,7 @@ class PanicRewind(unittest.TestCase):
             self.assertEqual(bad["ok"], 1)
             self.assertNotEqual(good["slot"], bad["slot"])
             vm.kill()
+
         img = harness.parse_image(disk)
         self.assertEqual(img["newest"]["seq"], bad["seq"])
         self.assertTrue(all(s["valid"] for s in img["slots"]))
@@ -325,21 +354,27 @@ class PanicRewind(unittest.TestCase):
         """Keep accepting plain rewinds (each goes further back and the
         fault replays) until `letter` is among the answers offered.
         Returns that offer."""
+
         start = 0
+
         for _ in range(8):
             offer = wait_offer(vm, start, timeout=60)
+
             if letter in offer["options"]:
                 return offer
+
             self.assertIn("y", offer["options"])
             start = vm.mark()
             vm.send("y")
             vm.wait_for(rb"@@panic resumed", 30, start=start)
+
         self.fail("'%s' was never offered" % letter)
 
     def test_no_history_falls_back_to_older_slot(self):
         with harness.TempDir() as d:
             disk = harness.new_disk(d)
             good, bad = self.bomb_on_disk(disk)
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
@@ -348,6 +383,7 @@ class PanicRewind(unittest.TestCase):
                 self.assertGreaterEqual(offer["level"], 2, "the older slot is offered once rewinding has hit the oldest epoch")
                 self.assertIn("f", offer["options"])
                 answer(vm, "o", timeout=60)
+
                 # The older world: count running, no bomb, a working shell.
                 shell_works(vm)
                 ps = vm.cmd("ps")
@@ -359,14 +395,17 @@ class PanicRewind(unittest.TestCase):
                 self.assertEqual(st["slot"], good["slot"])
                 time.sleep(5)
                 self.assertNotIn("@@panic begin", vm.text(vm.mark() - 300))
+
                 # The next flush lands on the slot we rejected, not the good one.
                 r = vm.flush()
                 self.assertEqual(r["ok"], 1)
                 self.assertEqual(r["slot"], bad["slot"])
                 self.assertGreater(r["seq"], bad["seq"])
                 vm.kill()
+
             img = harness.parse_image(disk)
             self.assertTrue(all(s["valid"] for s in img["slots"]))
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
@@ -379,10 +418,12 @@ class PanicRewind(unittest.TestCase):
             disk = harness.new_disk(d)
             self.bomb_on_disk(disk)
             before = harness.file_hash(disk)
+
             with harness.VM(disk=disk) as vm:
                 kind, _ = vm.wait_boot()
                 self.assertEqual(kind, "resumed")
                 offer = self.walk_until(vm, "f")
+
                 # Fresh world is behind its own confirmation.
                 mark = vm.mark()
                 vm.send("f")
@@ -404,6 +445,7 @@ class PanicRewind(unittest.TestCase):
                 time.sleep(4)
                 self.assertEqual(vm.status()["flushes"], 0)
                 vm.kill()
+
             self.assertEqual(harness.file_hash(disk), before)
 
 

@@ -1,10 +1,10 @@
 """Tests 3 and 4: a running computation rewinds, and the hotkeys scrub.
 Also `undo`, the stopped-time rules, and the `history` command."""
+
 import os
 import re
 import time
 import unittest
-
 import harness
 
 
@@ -12,6 +12,7 @@ class MidComputation(unittest.TestCase):
     def test_count_rewinds_and_resumes(self):
         """Test 3: count reaches a value, rewind, the value is lower and then
         counts upward again from there."""
+
         with harness.VM() as vm:
             vm.wait_prompt()
             vm.cmd("count")
@@ -26,6 +27,7 @@ class MidComputation(unittest.TestCase):
             c_back = vm.count()
             self.assertLess(c_back, c_late)
             self.assertLessEqual(abs(c_back - c_early), 12)
+
             # Time is stopped: the counter stays put.
             time.sleep(0.5)
             self.assertEqual(vm.count(), c_back)
@@ -38,6 +40,7 @@ class MidComputation(unittest.TestCase):
 
     def test_tight_loop_rewinds(self):
         """`spin` never yields: a rewind puts it back mid-loop."""
+
         with harness.VM() as vm:
             vm.wait_prompt()
             vm.cmd("spin")
@@ -69,10 +72,12 @@ class MidComputation(unittest.TestCase):
             self.assertGreater(after, before - 200 - 80)
             rows = vm.screen()
             self.assertIn("rewound 2.0 s", rows[24])
+
             # The shell has no memory of the command: its line is empty.
             self.assertNotIn("undo", "\n".join(rows[1:24]).split("count started")[-1])
             out = vm.cmd("echo back")
             self.assertIn("back", out)
+
             # Asking for more than there is clamps, and says so.
             vm.send("undo 9999\r")
             st = vm.wait_gen(g0 + 2)
@@ -98,6 +103,7 @@ class Hotkeys(unittest.TestCase):
         """Test 4: with count running, hold the back key; the epoch goes
         down by several, time is stopped, the counter stays put; resume and
         it counts up again from the lower value."""
+
         with harness.VM() as vm:
             vm.wait_prompt()
             vm.cmd("count")
@@ -117,6 +123,7 @@ class Hotkeys(unittest.TestCase):
             self.assertIn("TIME STOPPED", rows[24])
             png = vm.screendump(os.path.join(harness.TMP_ROOT, "stopped.png"))
             self.assertTrue(os.path.getsize(png) > 0)
+
             # One tap forward, one tap back, shifted steps.
             vm.sendkey("f10")
             time.sleep(0.3)
@@ -132,12 +139,14 @@ class Hotkeys(unittest.TestCase):
             self.assertEqual(vm.status()["epoch"], st1["epoch"])
             v = vm.ctl("v", reply="verify")
             self.assertEqual((v["sum"], v["shadow_equal"], v["dirty"]), (v["recorded"], 1, 0))
+
             # Serial bytes that are not control commands are dropped while
             # time is stopped: they neither reach the world nor resume it.
             vm.send("echo should-not-appear\r")
             time.sleep(0.5)
             self.assertEqual(vm.status()["stopped"], 1)
             self.assertEqual(vm.ctl("v", reply="verify")["dirty"], 0)
+
             # An ordinary key resumes, and is swallowed.
             vm.sendkey("x")
             time.sleep(0.6 * harness.slow())
@@ -167,6 +176,7 @@ class Hotkeys(unittest.TestCase):
             vm.sendkey("shift-f9")
             time.sleep(0.4)
             self.assertLess(vm.count(), c_present)
+
             # Forward all the way to the moment we stopped.
             vm.sendkey("f10", 1500)
             st2 = vm.status()
@@ -182,6 +192,7 @@ class Hotkeys(unittest.TestCase):
     def test_typing_while_holding_does_not_double(self):
         """Kernel key repeat: a held ordinary key repeats, and typematic
         make codes from the device are ignored."""
+
         with harness.VM() as vm:
             vm.wait_prompt()
             vm.sendkey("a", 1200)

@@ -1,4 +1,5 @@
 //! Interrupt descriptor table and the assembly entry stubs.
+
 const std = @import("std");
 const gdt = @import("gdt.zig");
 
@@ -11,7 +12,6 @@ const Entry = extern struct {
 };
 
 var idt: [256]Entry align(8) = @splat(.{});
-
 const Pseudo = extern struct { limit: u16 align(1), base: u32 align(1) };
 
 /// Registers at the moment of a CPU exception, stored without touching the
@@ -26,14 +26,12 @@ pub const ExcRegs = extern struct {
     edi: u32 = 0,
     frame: u32 = 0, // address of [vector, error, eip, cs, eflags]
 };
-pub export var exc_regs: ExcRegs = .{};
 
+pub export var exc_regs: ExcRegs = .{};
 pub const PANIC_STACK_SIZE = 16384;
 pub export var panic_stack: [PANIC_STACK_SIZE]u8 align(16) = undefined;
-
 pub const KSTACK_SIZE = 32768;
 pub export var kstack: [KSTACK_SIZE]u8 align(16) = undefined;
-
 pub const VEC_SYSCALL = 0x80;
 
 fn hasErrorCode(v: usize) bool {
@@ -46,6 +44,7 @@ fn hasErrorCode(v: usize) bool {
 fn stubs() []const u8 {
     @setEvalBranchQuota(100000);
     var s: []const u8 = ".section .text\n";
+
     // CPU exceptions: save the registers into kernel memory, move to the
     // panic stack, and only then call into Zig.
     for (0..32) |v| {
@@ -53,6 +52,7 @@ fn stubs() []const u8 {
         if (!hasErrorCode(v)) s = s ++ "  pushl $0\n";
         s = s ++ std.fmt.comptimePrint("  pushl ${d}\n  jmp exc_common\n", .{v});
     }
+
     s = s ++
         \\exc_common:
         \\  movl %eax, exc_regs+0
@@ -73,11 +73,14 @@ fn stubs() []const u8 {
         \\  jmp 1b
         \\
     ;
+
     // Hardware interrupts and the software interrupt share one stub.
     for (irq_vectors) |v| {
         s = s ++ std.fmt.comptimePrint("irq_stub_{d}:\n  pushl $0\n  pushl ${d}\n  jmp irq_common\n", .{ v, v });
     }
+
     s = s ++ irq_common_asm;
+
     // Address tables for the IDT.
     s = s ++ ".section .rodata\n.balign 4\nexc_stub_table:\n";
     for (0..32) |v| s = s ++ std.fmt.comptimePrint("  .long exc_stub_{d}\n", .{v});
@@ -135,9 +138,12 @@ fn setGate(v: usize, handler: u32) void {
 pub fn init() void {
     for (0..32) |v| setGate(v, exc_stub_table[v]);
     for (irq_vectors, 0..) |v, i| setGate(v, irq_stub_table[i]);
+
     // Double fault: a task gate, so it works even with no usable stack.
     idt[8] = .{ .sel = gdt.TSS_DF, .flags = 0x85 };
+
     const p: Pseudo = .{ .limit = @sizeOf(@TypeOf(idt)) - 1, .base = @intFromPtr(&idt) };
+
     asm volatile ("lidtl (%[p])"
         :
         : [p] "r" (&p),

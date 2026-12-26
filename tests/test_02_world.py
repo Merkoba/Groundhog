@@ -1,7 +1,7 @@
 """Milestone 2: the world exists. Threads, heap, tray, shell built-ins."""
+
 import time
 import unittest
-
 import harness
 
 
@@ -50,6 +50,7 @@ class World(unittest.TestCase):
     def test_preemption(self):
         """`spin` never yields; the shell must stay responsive anyway, and
         several background programs run at once."""
+
         with harness.VM() as vm:
             vm.wait_prompt()
             vm.cmd("spin")
@@ -76,9 +77,11 @@ class World(unittest.TestCase):
             vm.wait_prompt()
             vm.send("echo abcX\x7fd\r")
             vm.wait_for(r"\nabcd\r?\n", 10)
+
             # Up arrow recalls history (ANSI sequence over serial).
             vm.send("\x1b[A\r")
             vm.wait_for(r"\nabcd\r?\n", 10)
+
             # An over-long line wraps inside rows 1..23 and is truncated.
             vm.cmd("clear")
             vm.send("echo " + "z" * 300)

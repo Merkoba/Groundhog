@@ -4,8 +4,8 @@
 //! a guard page, a trashed ESP) only a hardware task switch can deliver the
 //! fault. The GDT and both TSSes must be writable: the CPU sets Accessed and
 //! Busy bits in them.
-const x86 = @import("x86.zig");
 
+const x86 = @import("x86.zig");
 pub const KCODE = 0x08;
 pub const KDATA = 0x10;
 pub const TSS_MAIN = 0x18;
@@ -50,15 +50,14 @@ var gdt: [5]u64 align(8) = .{
 
 pub var tss_main: Tss = .{};
 pub var tss_df: Tss = .{};
-
 const DF_STACK_SIZE = 16384;
 var df_stack: [DF_STACK_SIZE]u8 align(16) = undefined;
-
 const Pseudo = extern struct { limit: u16 align(1), base: u32 align(1) };
 
 fn tssDescriptor(t: *const Tss) u64 {
     const base: u64 = @intFromPtr(t);
     const limit: u64 = @sizeOf(Tss) - 1;
+
     return (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (@as(u64, 0x89) << 40) |
         (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
 }
@@ -92,6 +91,7 @@ pub fn init(double_fault_entry: u32) void {
     gdt[3] = tssDescriptor(&tss_main);
     gdt[4] = tssDescriptor(&tss_df);
     const p: Pseudo = .{ .limit = @sizeOf(@TypeOf(gdt)) - 1, .base = @intFromPtr(&gdt) };
+
     asm volatile (
         \\ lgdtl (%[p])
         \\ movw $0x10, %%ax
@@ -121,6 +121,7 @@ pub fn setCr3(cr3: u32) void {
 /// double fault can be delivered again.
 pub fn leaveDoubleFaultTask() void {
     gdt[3] = tssDescriptor(&tss_main); // type 9: available (not busy)
+
     asm volatile (
         \\ pushfl
         \\ andl $0xFFFFBFFF, (%%esp)
@@ -128,6 +129,7 @@ pub fn leaveDoubleFaultTask() void {
         \\ movw $0x18, %%ax
         \\ ltr %%ax
         ::: .{ .eax = true, .memory = true, .cc = true });
+
     armDoubleFault(df_entry);
     gdt[4] = tssDescriptor(&tss_df);
 }

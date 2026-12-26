@@ -2,6 +2,7 @@
 //! now) is a fact about the hardware and lives here in the kernel, never in
 //! the world. Key repeat is done here from make/break codes plus the timer;
 //! the emulated keyboard's own typematic repeat is ignored.
+
 const x86 = @import("x86.zig");
 const keymap = @import("keymap.zig");
 
@@ -9,15 +10,14 @@ const keymap = @import("keymap.zig");
 pub const Event = union(enum) {
     /// A character or named key for the world (see keymap.Key).
     key: u8,
+
     /// A kernel hotkey; never reaches the world.
     hotkey: Hotkey,
 };
 
 pub const Hotkey = enum { back, back_fast, forward, forward_fast, stop, @"resume" };
-
 const REPEAT_DELAY = 35; // timer ticks before a held key starts repeating
 const REPEAT_PERIOD = 5; // ticks between repeats
-
 var down: [256]bool = @splat(false); // index: scancode | (e0 ? 0x80 : 0)
 var e0_pending: bool = false;
 var caps_lock: bool = false;
@@ -47,6 +47,7 @@ fn shiftHeld() bool {
 /// sampled at the time of the press or the repeat).
 fn decode(idx: u16) ?Event {
     const S = keymap.Scan;
+
     if (idx & 0x80 != 0) {
         return switch (idx & 0x7F) {
             S.e0_up => .{ .key = keymap.Key.up },
@@ -58,6 +59,7 @@ fn decode(idx: u16) ?Event {
             else => null,
         };
     }
+
     switch (idx) {
         S.f9 => return .{ .hotkey = if (shiftHeld()) .back_fast else .back },
         S.f10 => return .{ .hotkey = if (shiftHeld()) .forward_fast else .forward },
@@ -65,11 +67,14 @@ fn decode(idx: u16) ?Event {
         S.f12 => return .{ .hotkey = .@"resume" },
         else => {},
     }
+
     var c = if (shiftHeld()) keymap.shifted[idx] else keymap.plain[idx];
     if (c == 0) return null;
+
     if (caps_lock) {
         if (c >= 'a' and c <= 'z') c -= 32 else if (c >= 'A' and c <= 'Z') c += 32;
     }
+
     if (down[keymap.Scan.ctrl] and c >= 'a' and c <= 'z') c = c - 'a' + 1;
     return .{ .key = c };
 }
@@ -80,15 +85,18 @@ pub fn scancode(sc: u8) ?Event {
         e0_pending = true;
         return null;
     }
+
     if (sc == 0xE1) return null; // Pause prefix: ignore
     const e0 = e0_pending;
     e0_pending = false;
     const idx: u16 = (sc & 0x7F) | (if (e0) @as(u16, 0x80) else 0);
+
     if (sc & 0x80 != 0) {
         down[idx] = false;
         if (repeat_code == idx) repeat_code = 0;
         return null;
     }
+
     if (e0 and (sc == 0x2A or sc == 0x36)) return null; // fake shifts
     if (down[idx]) return null; // typematic repeat from the device: ignored
     down[idx] = true;
@@ -107,10 +115,12 @@ pub fn cancelRepeat() void {
 /// Called on every timer interrupt; returns a repeat of the held key.
 pub fn tick() ?Event {
     if (repeat_code == 0) return null;
+
     if (repeat_timer > 1) {
         repeat_timer -= 1;
         return null;
     }
+
     repeat_timer = REPEAT_PERIOD;
     return decode(repeat_code);
 }

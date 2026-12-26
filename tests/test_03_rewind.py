@@ -2,9 +2,9 @@
 bit for bit: checked against the checksum the test recorded, the one the
 kernel stored, a full scan of the live world, and a memory dump taken by
 QEMU and checksummed here, without the kernel's help."""
+
 import time
 import unittest
-
 import harness
 
 
@@ -12,6 +12,7 @@ def busy(vm, seconds):
     """Let the system run with some shell activity."""
     end = time.time() + seconds * harness.slow()
     i = 0
+
     while time.time() < end:
         vm.cmd("echo tick %d" % i)
         i += 1
@@ -33,10 +34,12 @@ class RewindExactness(unittest.TestCase):
         st = vm.status()
         self.assertEqual(st["stopped"], 1)
         self.assertEqual(st["epoch"], epoch)
+
         if dump:
             data = vm.dump_world()
             self.assertEqual(harness.world_sum(data), total, "memory dump checksum differs")
             return data
+
         return None
 
     def test_rewind_distances_and_forward(self):
@@ -45,9 +48,11 @@ class RewindExactness(unittest.TestCase):
             vm.cmd("count")
             vm.cmd("churn 16")
             pairs = []
+
             for _ in range(4):
                 busy(vm, 0.8)
                 pairs.append(vm.epoch())
+
             busy(vm, 0.5)
             self.assertEqual(len({p[0] for p in pairs}), 4)
 
@@ -55,6 +60,7 @@ class RewindExactness(unittest.TestCase):
             dump3 = self.check_at(vm, pairs[3], dump=True)
             dump0 = self.check_at(vm, pairs[0], dump=True)
             self.assertNotEqual(dump0, dump3)
+
             # Forward again (the journal kept what the rewind replaced).
             self.check_at(vm, pairs[2])
             again3 = self.check_at(vm, pairs[3], dump=True)
@@ -66,6 +72,7 @@ class RewindExactness(unittest.TestCase):
             # has the same checksum both times.
             self.check_at(vm, pairs[3])
             seen = {}
+
             for _ in range(6):
                 r = vm.ctl("b", reply="step")
                 v = vm.ctl("v", reply="verify")
@@ -74,13 +81,17 @@ class RewindExactness(unittest.TestCase):
                 self.assertEqual(v["shadow_equal"], 1)
                 self.assertEqual(v["dirty"], 0)
                 seen[r["epoch"]] = v["sum"]
+
             self.assertEqual(len(seen), 6)
+
             for _ in range(6):
                 r = vm.ctl("f", reply="step")
                 v = vm.ctl("v", reply="verify")
                 self.assertEqual(v["sum"], v["recorded"])
+
                 if r["epoch"] in seen:
                     self.assertEqual(seen[r["epoch"]], v["sum"])
+
             self.assertEqual(r["epoch"], pairs[3][0])
             self.assertEqual(v["sum"], pairs[3][2])
 
@@ -90,10 +101,13 @@ class RewindExactness(unittest.TestCase):
             r2 = vm.ctl("F", reply="step")
             self.assertEqual(r2["epoch"], pairs[3][0])
             top = r2["top"]
+
             for _ in range(200):
                 r = vm.ctl("F", reply="step")
+
                 if r["epoch"] == top:
                     break
+
             self.assertEqual(r["epoch"], top)
             self.assertEqual(vm.ctl("F", reply="step")["epoch"], top)
 
@@ -121,6 +135,7 @@ class RewindExactness(unittest.TestCase):
             new_pair = vm.epoch()
             busy(vm, 0.4)
             self.check_at(vm, new_pair, dump=True)
+
             # pairs[0] is before the fork: still the same moment.
             r = vm.rewind(pairs[0][0])
             self.assertEqual(r["sum"], pairs[0][2])
@@ -131,17 +146,22 @@ class RewindExactness(unittest.TestCase):
     def test_after_ring_wrap(self):
         """With a small journal and heavy churn the ring wraps in seconds."""
         kernel = harness.build_variant("small", "-Djournal-mb=32")
+
         with harness.VM(kernel=kernel) as vm:
             vm.wait_prompt()
             vm.cmd("count")
             vm.cmd("churn 400")
             deadline = time.time() + 60 * harness.slow()
+
             while True:
                 st = vm.status()
+
                 if st["oldest"] > 5:
                     break
+
                 self.assertLess(time.time(), deadline, "journal never wrapped: %r" % st)
                 time.sleep(0.3)
+
             self.assertLessEqual(st["slots_used"], st["slots"])
             pair = vm.epoch()
             vm.wait_epochs(6)
@@ -159,10 +179,12 @@ class RewindExactness(unittest.TestCase):
             self.assertEqual(r["ok"], 1)
             self.assertEqual(r["sum"], r["recorded"])
             self.assertEqual(harness.world_sum(vm.dump_world()), r["sum"])
+
             # Forward all the way to the moment we stopped, and resume.
             r = vm.rewind(st["top"])
             self.assertEqual(r["ok"], 1)
             vm.ctl("c", reply="resumed")
+
             # Keep running past another wrap: still consistent.
             st2 = vm.wait_epochs(30)
             self.assertGreater(st2["oldest"], st["oldest"])

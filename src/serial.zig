@@ -1,6 +1,6 @@
 //! COM1: polled output, interrupt-driven input.
-const x86 = @import("x86.zig");
 
+const x86 = @import("x86.zig");
 const COM1 = 0x3F8;
 
 /// Column tracking so kernel replies can always start on a fresh line.
@@ -22,9 +22,11 @@ pub fn init() void {
 
 pub fn putByte(c: u8) void {
     var spins: u32 = 0;
+
     while (x86.inb(COM1 + 5) & 0x20 == 0) : (spins += 1) {
         if (spins > 1_000_000) break; // never hang the kernel on a dead UART
     }
+
     x86.outb(COM1, c);
     if (c == '\n') column = 0 else if (c != '\r') column += 1;
 }

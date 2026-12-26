@@ -2,6 +2,7 @@
 //! but writes to world memory (the thread table and a stack slot), so it
 //! rewinds like everything else. Switching between them is the kernel's
 //! job (sched.zig).
+
 const x86 = @import("../x86.zig");
 const layout = @import("../layout.zig");
 const root = @import("root.zig");
@@ -38,9 +39,11 @@ pub fn prepare(tid: u32, prog: u8) void {
 /// Find a running thread by program, if any.
 pub fn find(prog: u8) ?u32 {
     const r = root.root();
+
     for (&r.threads, 0..) |*t, i| {
         if (t.state != .free and t.prog == prog) return @intCast(i);
     }
+
     return null;
 }
 
@@ -55,17 +58,22 @@ pub fn spawn(prog: u8) SpawnError!u32 {
     while (tid < root.MAX_THREADS and r.threads[tid].state != .free) tid += 1;
     if (tid == root.MAX_THREADS) return error.NoThreadSlot;
     var slot: u8 = root.NO_TRAY;
+
     if (programs.table[prog].kind == .background) {
         var s: u8 = 0;
+
         search: while (s < root.TRAY_SLOTS) : (s += 1) {
             for (&r.threads) |*t| {
                 if (t.state != .free and t.tray == s) continue :search;
             }
+
             slot = s;
             break;
         }
+
         if (slot == root.NO_TRAY) return error.NoTraySlot;
     }
+
     r.threads[tid].tray = slot;
     prepare(tid, prog);
     if (programs.table[prog].kind == .foreground) r.focus = tid;
@@ -85,6 +93,7 @@ pub fn kill(tid: u32) void {
     t.state = .free;
     t.tray = root.NO_TRAY;
     if (r.focus == tid) r.focus = root.SHELL_TID;
+
     if (t.prog < programs.table.len) {
         if (programs.table[t.prog].on_kill) |cleanup| cleanup();
     }

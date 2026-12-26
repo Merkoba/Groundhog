@@ -5,27 +5,28 @@
 //! world is paused while its pages are written. PIO writes remain as the
 //! fallback. Only the kernel's flush and load code calls this, never a
 //! world thread.
-const x86 = @import("x86.zig");
 
+const x86 = @import("x86.zig");
 const IO = 0x1F0;
 const CTL = 0x3F6;
-
 const ST_ERR = 0x01;
 const ST_DRQ = 0x08;
 const ST_DF = 0x20;
 const ST_BSY = 0x80;
-
 pub var present: bool = false;
 pub var sectors: u32 = 0;
+
 /// CACHE FLUSH commands issued and completed since boot. Lets a test check
 /// that the data-flush-header-flush ordering really sends them.
 pub var cache_flushes: u32 = 0;
+
 pub var sectors_written: u32 = 0;
 
 /// I/O base of the bus-master registers for the primary channel (0: none).
 pub var bm_base: u16 = 0;
 
 const Prd = extern struct { addr: u32, count: u16, flags: u16 };
+
 /// Physical region descriptors for one DMA transfer (at most 128 KiB, in
 /// pieces that do not cross a 64 KiB boundary).
 var prdt: [8]Prd align(64) = @splat(.{ .addr = 0, .count = 0, .flags = 0 });
@@ -47,24 +48,30 @@ fn relax() void {
 
 fn waitNotBusy() bool {
     var i: u32 = 0;
+
     while (i < SPIN_LIMIT) : (i += 1) {
         if (x86.inb(IO + 7) & ST_BSY == 0) return true;
         relax();
     }
+
     return false;
 }
 
 fn waitDrq() bool {
     var i: u32 = 0;
+
     while (i < SPIN_LIMIT) : (i += 1) {
         const st = x86.inb(IO + 7);
+
         if (st & ST_BSY != 0) {
             relax();
             continue;
         }
+
         if (st & (ST_ERR | ST_DF) != 0) return false;
         if (st & ST_DRQ != 0) return true;
     }
+
     return false;
 }
 
@@ -106,8 +113,10 @@ fn pciWrite(dev: u32, func: u32, reg: u32, val: u32) void {
 /// switch bus mastering on.
 fn findBusMaster() void {
     var dev: u32 = 0;
+
     while (dev < 32) : (dev += 1) {
         var func: u32 = 0;
+
         while (func < 8) : (func += 1) {
             const id = pciRead(dev, func, 0x00);
             if (id & 0xFFFF == 0xFFFF) continue;
@@ -155,10 +164,12 @@ pub fn read(lba: u32, count: u32, buf: [*]u8) bool {
     if (!present or count == 0 or count > 256 or lba + count > sectors) return false;
     if (!setup(lba, count, 0x20)) return false;
     var i: u32 = 0;
+
     while (i < count) : (i += 1) {
         if (!waitDrq()) return false;
         x86.insw(IO, buf + i * 512, 256);
     }
+
     return true;
 }
 
@@ -167,10 +178,12 @@ pub fn write(lba: u32, count: u32, buf: [*]const u8) bool {
     if (!present or count == 0 or count > 256 or lba + count > sectors) return false;
     if (!setup(lba, count, 0x30)) return false;
     var i: u32 = 0;
+
     while (i < count) : (i += 1) {
         if (!waitDrq()) return false;
         x86.outsw(IO, buf + i * 512, 256);
     }
+
     if (!waitNotBusy()) return false;
     if (x86.inb(IO + 7) & (ST_ERR | ST_DF) != 0) return false;
     sectors_written += count;
@@ -182,10 +195,12 @@ pub fn write(lba: u32, count: u32, buf: [*]const u8) bool {
 pub fn writeFrom(lba: u32, count: u32, virt: [*]const u8, phys: u32) bool {
     if (bm_base == 0) return write(lba, count, virt);
     if (!present or count == 0 or count > 256 or lba + count > sectors) return false;
+
     // Describe the buffer, split at 64 KiB boundaries.
     var addr = phys;
     var left: u32 = count * 512;
     var n: usize = 0;
+
     while (left > 0) : (n += 1) {
         if (n == prdt.len) return false;
         const room = 0x10000 - (addr & 0xFFFF);
@@ -194,6 +209,7 @@ pub fn writeFrom(lba: u32, count: u32, virt: [*]const u8, phys: u32) bool {
         addr += len;
         left -= len;
     }
+
     prdt[n - 1].flags = 0x8000; // end of table
     if (!waitNotBusy()) return false;
     x86.outb(bm_base, 0); // stop; direction: memory -> disk
@@ -209,21 +225,27 @@ pub fn writeFrom(lba: u32, count: u32, virt: [*]const u8, phys: u32) bool {
     x86.outb(bm_base, 0x01); // go
     var ok = false;
     var i: u32 = 0;
+
     while (i < SPIN_LIMIT) : (i += 1) {
         const bst = x86.inb(bm_base + 2);
         if (bst & 0x02 != 0) break; // DMA error
+
         if (bst & 0x01 == 0 or bst & 0x04 != 0) {
             // Transfer finished: the drive must agree.
             const st = x86.inb(IO + 7);
+
             if (st & ST_BSY != 0) {
                 relax();
                 continue;
             }
+
             ok = st & (ST_ERR | ST_DF | ST_DRQ) == 0;
             break;
         }
+
         relax();
     }
+
     x86.outb(bm_base, 0);
     x86.outb(bm_base + 2, x86.inb(bm_base + 2) | 0x06);
     if (ok) sectors_written += count;
@@ -256,8 +278,10 @@ pub fn flushCacheDone() ?bool {
 pub fn flushCache() bool {
     if (!flushCacheStart()) return false;
     var i: u32 = 0;
+
     while (i < SPIN_LIMIT) : (i += 1) {
         if (flushCacheDone()) |ok| return ok;
     }
+
     return false;
 }

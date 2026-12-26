@@ -101,33 +101,39 @@ pub inline fn readCr0() u32 {
         : [ret] "=r" (-> u32),
     );
 }
+
 pub inline fn writeCr0(v: u32) void {
     asm volatile ("movl %[v], %%cr0"
         :
         : [v] "r" (v),
     );
 }
+
 pub inline fn readCr2() u32 {
     return asm volatile ("movl %%cr2, %[ret]"
         : [ret] "=r" (-> u32),
     );
 }
+
 pub inline fn readCr3() u32 {
     return asm volatile ("movl %%cr3, %[ret]"
         : [ret] "=r" (-> u32),
     );
 }
+
 pub inline fn writeCr3(v: u32) void {
     asm volatile ("movl %[v], %%cr3"
         :
         : [v] "r" (v),
         : .{ .memory = true });
 }
+
 pub inline fn readCr4() u32 {
     return asm volatile ("movl %%cr4, %[ret]"
         : [ret] "=r" (-> u32),
     );
 }
+
 pub inline fn writeCr4(v: u32) void {
     asm volatile ("movl %[v], %%cr4"
         :
@@ -138,10 +144,12 @@ pub inline fn writeCr4(v: u32) void {
 pub inline fn rdtsc() u64 {
     var lo: u32 = undefined;
     var hi: u32 = undefined;
+
     asm volatile ("rdtsc"
         : [lo] "={eax}" (lo),
           [hi] "={edx}" (hi),
     );
+
     return (@as(u64, hi) << 32) | lo;
 }
 

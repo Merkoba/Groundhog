@@ -2,29 +2,28 @@
 //! off these three fixed structures (or lives on a thread stack or in the
 //! heap). World code has NO mutable globals: a file-scope `var` would land
 //! in the kernel image, outside the world, and silently fail to rewind.
+
 const layout = @import("../layout.zig");
 const heap = @import("heap.zig");
-
 pub const NONE: u32 = 0xFFFF_FFFF;
 pub const MAGIC: u32 = 0x474F_4847;
-
 pub const MAX_THREADS = layout.MAX_THREADS;
 pub const SHELL_TID = 0;
 pub const NO_TRAY: u8 = 0xFF;
 pub const TRAY_SLOTS = 4;
 pub const TRAY_WIDTH = 20;
-
 pub const ROWS = 24; // rows 0..23 are the world's; row 24 is the kernel's
 pub const COLS = 80;
-
 pub const ThreadState = enum(u8) { free = 0, ready, sleeping, wait_key, wait_focus };
 
 pub const Thread = struct {
     /// Saved stack pointer: points at the register frame the interrupt stub
     /// pushed on this thread's own stack.
     esp: u32 = 0,
+
     /// Tick at which a sleep or a key wait times out (0 = no timeout).
     wake: u32 = 0,
+
     state: ThreadState = .free,
     prog: u8 = 0,
     tray: u8 = NO_TRAY,
@@ -34,13 +33,18 @@ pub const Thread = struct {
 /// here, because every extra page dirtied per shadow costs history.
 pub const Root = struct {
     magic: u32,
+
     /// The world's own clock, in timer ticks. Rewinds with the world.
     ticks: u32,
+
     /// Thread that is running, or ran last.
     current: u32,
+
     /// Thread that receives input.
     focus: u32,
+
     threads: [MAX_THREADS]Thread,
+
     // Hot per-program state:
     count: u32,
     spin: u32,
@@ -66,9 +70,11 @@ pub const INQ_LEN = 512; // a burst longer than this is dropped
 pub const Event = struct {
     pub const KEY: u32 = 0x0100_0000; // low byte: key code (see keymap.Key)
     pub const AWAY: u32 = 0x0200_0000; // low 24 bits: seconds the world was away
+
     pub inline fn kind(ev: u32) u32 {
         return ev & 0xFF00_0000;
     }
+
     pub inline fn payload(ev: u32) u32 {
         return ev & 0x00FF_FFFF;
     }
@@ -79,8 +85,10 @@ pub const LINE_MAX = 200;
 
 pub const Shell = struct {
     greeted: bool,
+
     /// The shell is waiting for an answer to "really forget?".
     confirm_forget: bool,
+
     line: [LINE_MAX]u8,
     len: u32,
     hist: [HIST_LEN]?[*]u8,
@@ -110,8 +118,10 @@ pub const Cold = struct {
     inq_head: u32,
     inq_tail: u32,
     heap: heap.Meta,
+
     /// Wall-clock time (RTC) at which this world was created.
     born_rtc: u32,
+
     shell: Shell,
     notepad: Notepad,
     snake: Snake,

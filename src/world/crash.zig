@@ -1,6 +1,7 @@
 //! `crash`: ways to go wrong on purpose, to show that panics are
 //! recoverable. Most of these raise real CPU exceptions; none of them may
 //! trip one of Zig's own safety checks first.
+
 const std = @import("std");
 const layout = @import("../layout.zig");
 const root = @import("root.zig");
@@ -116,12 +117,15 @@ pub fn bomb() void {
     const r = root.root();
     const slot = thread.myTray();
     r.bomb_at = r.ticks +% BOMB_FUSE;
+
     while (true) {
         const left = r.bomb_at -% r.ticks;
+
         if (left == 0 or left > 0x8000_0000) {
             con.tray(slot, "bomb: BOOM");
             nullDeref();
         }
+
         con.trayPrint(slot, "bomb: {d}.{d}s", .{ left / 100, (left / 10) % 10 });
         sys.sleep(5);
     }

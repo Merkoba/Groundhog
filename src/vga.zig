@@ -2,15 +2,13 @@
 //! kernel projects the world's virtual screen onto rows 0..23 and owns row
 //! 24 (the status bar) outright. A shadow copy of what is on the glass lets
 //! the repaint touch only cells that changed.
-const x86 = @import("x86.zig");
 
+const x86 = @import("x86.zig");
 pub const COLS = 80;
 pub const ROWS = 25;
 pub const WORLD_ROWS = 24;
 pub const STATUS_ROW = 24;
-
 const mem: *volatile [ROWS * COLS]u16 = @ptrFromInt(0xB8000);
-
 var glass: [ROWS * COLS]u16 = @splat(0);
 var cursor_shown: u32 = 0xFFFF_FFFF;
 
@@ -19,6 +17,7 @@ pub fn init() void {
         c.* = 0x0720;
         mem[i] = 0x0720;
     }
+
     // Cursor shape: underline, enabled.
     x86.outb(0x3D4, 0x0A);
     x86.outb(0x3D5, 13);
@@ -53,6 +52,7 @@ pub fn setCursor(pos: u32) void {
 /// Write text on one row, padding with spaces to the end of the row.
 pub fn rowText(row: usize, text: []const u8, attr: u8) void {
     var col: usize = 0;
+
     while (col < COLS) : (col += 1) {
         const ch: u8 = if (col < text.len) text[col] else ' ';
         put(row * COLS + col, (@as(u16, attr) << 8) | ch);
@@ -74,5 +74,6 @@ pub fn invalidate() void {
     for (&glass, 0..) |*c, i| {
         c.* = mem[i];
     }
+
     cursor_shown = 0xFFFF_FFFF;
 }

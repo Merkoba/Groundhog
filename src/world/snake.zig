@@ -1,10 +1,10 @@
 //! Snake. With the kernel's rewind key it gains a free "take that back"
 //! button: F9 after hitting the wall, and you never did.
+
 const root = @import("root.zig");
 const con = @import("con.zig");
 const sys = @import("sys.zig");
 const keymap = @import("../keymap.zig");
-
 const Key = keymap.Key;
 const COLS = con.COLS;
 
@@ -18,7 +18,6 @@ const H = BOTTOM - TOP - 1; // 20 cells down
 const MAX_LEN = W * H;
 
 const STEP_TICKS = 9; // world ticks per move
-
 const Dir = enum { up, down, left, right };
 
 const Game = struct {
@@ -48,8 +47,10 @@ fn cell(idx: u16, ch: u8, attr: u8) void {
 
 fn placeFood(g: *Game) void {
     var tries: u32 = 0;
+
     while (tries < 10000) : (tries += 1) {
         const idx: u16 = @intCast(rand(g) % MAX_LEN);
+
         if (!g.occupied[idx]) {
             g.food = idx;
             cell(idx, '*', 0x0C);
@@ -66,14 +67,17 @@ fn header(g: *Game, extra: []const u8) void {
 
 fn newGame(g: *Game) void {
     con.clear();
+
     for (LEFT..RIGHT + 1) |x| {
         con.putAt(TOP, x, '#', 0x08);
         con.putAt(BOTTOM, x, '#', 0x08);
     }
+
     for (TOP..BOTTOM + 1) |y| {
         con.putAt(y, LEFT, '#', 0x08);
         con.putAt(y, RIGHT, '#', 0x08);
     }
+
     g.occupied = @splat(false);
     g.len = 4;
     g.head = 3;
@@ -81,12 +85,14 @@ fn newGame(g: *Game) void {
     g.next_dir = .right;
     g.score = 0;
     const y = H / 2;
+
     for (0..4) |i| {
         const idx: u16 = @intCast(y * W + 10 + i);
         g.body[i] = idx;
         g.occupied[idx] = true;
         cell(idx, if (i == 3) '@' else 'o', 0x0A);
     }
+
     placeFood(g);
     header(g, "");
     root.cold().snake.games += 1;
@@ -98,15 +104,18 @@ fn step(g: *Game) bool {
     const cur = g.body[g.head];
     var x: i32 = cur % W;
     var y: i32 = cur / W;
+
     switch (g.dir) {
         .up => y -= 1,
         .down => y += 1,
         .left => x -= 1,
         .right => x += 1,
     }
+
     if (x < 0 or y < 0 or x >= W or y >= H) return false;
     const next: u16 = @intCast(y * W + x);
     const eating = next == g.food;
+
     if (!eating) {
         // The tail moves on (before the collision test: chasing your own
         // tail is allowed).
@@ -115,12 +124,14 @@ fn step(g: *Game) bool {
         g.occupied[tail] = false;
         cell(tail, ' ', con.ATTR);
     }
+
     if (g.occupied[next]) return false;
     cell(cur, 'o', 0x0A);
     g.head = (g.head + 1) % MAX_LEN;
     g.body[g.head] = next;
     g.occupied[next] = true;
     cell(next, '@', 0x0A);
+
     if (eating) {
         g.len += 1;
         g.score += 1;
@@ -128,6 +139,7 @@ fn step(g: *Game) bool {
         placeFood(g);
         header(g, "");
     }
+
     return true;
 }
 
@@ -148,12 +160,15 @@ pub fn run() void {
     con.showCursor(false);
     newGame(&g);
     var next_step = root.root().ticks +% STEP_TICKS;
+
     outer: while (true) {
         const now = root.root().ticks;
         const wait = next_step -% now;
         const ev = if (wait == 0 or wait > 0x8000_0000) 0 else sys.getEvent(wait);
+
         if (ev == 0) {
             next_step = root.root().ticks +% STEP_TICKS;
+
             if (!step(&g)) {
                 header(&g, "OUCH | ");
                 con.textAt(12, 16, "  Game over. F9 takes it back; any key plays again.  ", 0x4F, 0);
@@ -161,32 +176,43 @@ pub fn run() void {
                 newGame(&g);
                 next_step = root.root().ticks +% STEP_TICKS;
             }
+
             continue;
         }
+
         var pause = false;
+
         switch (root.Event.kind(ev)) {
             root.Event.KEY => switch (@as(u8, @truncate(ev))) {
                 Key.esc => break :outer,
+
                 Key.up, 'w' => if (g.dir != .down) {
                     g.next_dir = .up;
                 },
+
                 Key.down, 's' => if (g.dir != .up) {
                     g.next_dir = .down;
                 },
+
                 Key.left, 'a' => if (g.dir != .right) {
                     g.next_dir = .left;
                 },
+
                 Key.right, 'd' => if (g.dir != .left) {
                     g.next_dir = .right;
                 },
+
                 'p', ' ' => pause = true,
                 else => {},
             },
+
             // The power went out mid-game: do not let the snake run into a
             // wall while the player is still finding the keyboard.
             root.Event.AWAY => pause = true,
+
             else => {},
         }
+
         if (pause) {
             header(&g, "PAUSED | ");
             if (waitKey() == Key.esc) break :outer;
@@ -194,6 +220,7 @@ pub fn run() void {
             next_step = root.root().ticks +% STEP_TICKS;
         }
     }
+
     con.showCursor(true);
     root.root().focus = root.SHELL_TID;
 }

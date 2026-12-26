@@ -1,6 +1,6 @@
 //! 8259 interrupt controllers, remapped to vectors 0x20..0x2F.
-const x86 = @import("x86.zig");
 
+const x86 = @import("x86.zig");
 pub const VEC_BASE = 0x20;
 
 pub fn init() void {
@@ -20,6 +20,7 @@ pub fn init() void {
     x86.ioWait();
     x86.outb(0xA1, 0x01);
     x86.ioWait();
+
     // Unmask timer (0), keyboard (1), cascade (2), COM1 (4).
     x86.outb(0x21, 0xE8);
     x86.outb(0xA1, 0xFF);
@@ -36,6 +37,7 @@ pub fn inService(irq: u8) bool {
         x86.outb(0x20, 0x0B);
         return x86.inb(0x20) & (@as(u8, 1) << @intCast(irq)) != 0;
     }
+
     x86.outb(0xA0, 0x0B);
     return x86.inb(0xA0) & (@as(u8, 1) << @intCast(irq - 8)) != 0;
 }

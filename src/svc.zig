@@ -2,6 +2,7 @@
 //! and hardware without a software interrupt. Each one runs with interrupts
 //! disabled from entry to exit and never blocks, so a saved thread context
 //! is never in the middle of one.
+
 const x86 = @import("x86.zig");
 const serial = @import("serial.zig");
 const rtc = @import("rtc.zig");
@@ -12,6 +13,7 @@ const history = @import("history.zig");
 pub fn serialWrite(text: []const u8) void {
     const irq = x86.irqSave();
     defer x86.irqRestore(irq);
+
     for (text) |c| {
         if (c == 0x08) serial.write("\x08 \x08") else serial.write(&.{c});
     }
@@ -25,7 +27,6 @@ pub fn rtcNow() u32 {
 }
 
 pub const civil = rtc.civil;
-
 pub const MemInfo = struct { mapped_pages: u32 };
 
 pub fn memInfo() MemInfo {
@@ -47,6 +48,7 @@ pub const HistStats = struct {
 pub fn historyStats() HistStats {
     const irq = x86.irqSave();
     defer x86.irqRestore(irq);
+
     return .{
         .epoch = history.epoch,
         .base = history.base,
@@ -66,13 +68,17 @@ pub fn historyList(out: []HistEntry) usize {
     defer x86.irqRestore(irq);
     var n: usize = 0;
     var e = history.epoch;
+
     while (n < out.len) : (n += 1) {
         out[n] = .{ .epoch = e, .tick = history.tickOf(e), .pages = history.pagesOf(e) };
+
         if (e == history.base) {
             n += 1;
             break;
         }
+
         e -= 1;
     }
+
     return n;
 }

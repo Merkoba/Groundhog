@@ -1,4 +1,5 @@
 //! CMOS real-time clock. Wall time does not rewind; that is the point.
+
 const x86 = @import("x86.zig");
 
 fn reg(r: u8) u8 {
@@ -22,11 +23,13 @@ fn readRaw() Raw {
 pub fn now() u32 {
     var a = readRaw();
     var tries: u32 = 0;
+
     while (tries < 5) : (tries += 1) {
         const b = readRaw();
         if (a.s == b.s and a.m == b.m and a.h == b.h and a.d == b.d and a.mo == b.mo and a.y == b.y) break;
         a = b;
     }
+
     const status_b = reg(0x0B);
     const binary = status_b & 0x04 != 0;
     var s: u32 = a.s;
@@ -35,6 +38,7 @@ pub fn now() u32 {
     var d: u32 = a.d;
     var mo: u32 = a.mo;
     var y: u32 = a.y;
+
     if (!binary) {
         s = bcd(a.s);
         m = bcd(a.m);
@@ -43,6 +47,7 @@ pub fn now() u32 {
         mo = bcd(a.mo);
         y = bcd(a.y);
     }
+
     if (status_b & 0x02 == 0 and a.h & 0x80 != 0) h = (h % 12) + 12; // 12-hour PM
     y += 2000;
     if (mo < 1 or mo > 12) mo = 1;
